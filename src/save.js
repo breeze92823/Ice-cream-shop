@@ -1,7 +1,7 @@
-// The player's progress. Every change goes through these helpers so the HUD hears about it
-// (onChange) and it is saved: always in localStorage, and for signed-in players also on the game
-// server (net/net.js sends snapshot() and hydrates from the server's copy).
-// The browser keeps one save per owner: the guest's, and a cached copy per signed-in account.
+// The player's progress. Nothing is kept in the browser: the game server's database is the only
+// save (net/net.js sends snapshot() and hydrates from the server's copy). This is the live copy in
+// memory; without a server it lasts the page only. Every change goes through these helpers so the
+// HUD hears about it (onChange) and it gets sent.
 import { ECONOMY, UNLIMITED_AMOUNT, UNLIMITED_MONEY } from './config.js'
 
 const fresh = () => ({
@@ -18,37 +18,16 @@ const fresh = () => ({
   dailyStreak: 0,
   bestRun: 0, // s to the run goal, 0 = none yet
   tools: { owned: { bucket: 0 }, equipped: 'bucket' }, // carry tools (run/upgrades.js): id -> level
-  savedAt: 0, // ms of the last local change
-  synced: false, // this copy has been matched with the account's server save
+  savedAt: 0, // ms of the last change
+  synced: false, // this copy has been matched with the server's save
   dirty: false, // it has changes the server hasn't been sent
 })
 // What the server stores from the client (backend sanitize.ts). The wheel and daily fields
 // (and items.spins) are the server's own.
 const SYNCED = ['cash', 'wins', 'chapterWins', 'upgrades', 'items', 'owned', 'cls', 'classesOwned', 'bestRun', 'tools', 'savedAt']
 
-let owner = '' // '' = guest, else the account id
-const keyFor = (id) => (id ? `${ECONOMY.saveKey}:u:${id}` : ECONOMY.saveKey)
-// Which account has taken the guest save over (only the first new account does).
-const ADOPTED_KEY = `${ECONOMY.saveKey}:adopted`
-
-function read(key) {
-  try {
-    const raw = JSON.parse(localStorage.getItem(key) || 'null')
-    return raw && typeof raw === 'object' ? raw : null
-  } catch {
-    return null // Corrupt or blocked storage.
-  }
-}
-function merged(raw) {
-  const f = fresh()
-  if (!raw) return f
-  const out = { ...f, ...raw, items: { ...f.items, ...raw.items } }
-  if (!out.tools?.owned) out.tools = f.tools
-  return out
-}
-
-export const save = merged(read(keyFor(owner)))
-// With UNLIMITED_MONEY the real balance is set aside and is what stays stored.
+export const save = fresh()
+// With UNLIMITED_MONEY the real balance is set aside and is what gets sent.
 let realCash = save.cash
 if (UNLIMITED_MONEY) save.cash = UNLIMITED_AMOUNT
 const listeners = new Set()
@@ -63,21 +42,6 @@ function load(next) {
   if (UNLIMITED_MONEY) save.cash = UNLIMITED_AMOUNT
 }
 
-let pending = 0
-export function flush() {
-  clearTimeout(pending)
-  pending = 0
-  try {
-    localStorage.setItem(keyFor(owner), JSON.stringify(stored()))
-  } catch {
-    // Storage full or blocked: this session only.
-  }
-}
-function persist() {
-  clearTimeout(pending)
-  pending = setTimeout(flush, 150)
-}
-
 // fn(save, what) after every change; returns an unsubscribe. `what` is 'sync' for changes that
 // came from the server or an account switch.
 export function onChange(fn) {
@@ -85,7 +49,6 @@ export function onChange(fn) {
   return () => listeners.delete(fn)
 }
 function emit(what) {
-  persist()
   for (const fn of listeners) fn(save, what)
 }
 export function changed(what) {
@@ -95,35 +58,17 @@ export function changed(what) {
 }
 
 // --- Server sync (net/net.js) -----------------------------------------------------------------
-export const saveOwner = () => owner
+let owner = null // who this copy belongs to: null until the first identity, 'guest' or an account id
 
-// Switches to another owner's browser copy. An account without one starts from the guest save
-// if no other account has taken it yet, else fresh.
+// Another player signed in or out: start clean, the server sends their save. Progress made before
+// the first identity was known stays.
 export function useOwner(id) {
   if (id === owner) return
-  flush()
+  const first = owner === null
   owner = id
-  let raw = read(keyFor(id))
-  if (!raw && id) {
-    const adopted = adoptedBy()
-    if (!adopted || adopted === id) raw = { ...read(keyFor('')), synced: false, dirty: false }
-  }
-  load(merged(raw))
+  if (first) return
+  load(fresh())
   emit('sync')
-}
-function adoptedBy() {
-  try {
-    return localStorage.getItem(ADOPTED_KEY) || ''
-  } catch {
-    return ''
-  }
-}
-export function claimGuestSave() {
-  try {
-    if (owner && !adoptedBy()) localStorage.setItem(ADOPTED_KEY, owner)
-  } catch {
-    // Storage blocked.
-  }
 }
 
 export function snapshot() {
@@ -136,9 +81,11 @@ export function snapshot() {
 
 // The server's saved progress replaces this copy.
 export function hydrate(doc) {
-  const next = merged(stored())
-  for (const k of SYNCED) if (doc[k] !== undefined) next[k] = doc[k]
-  next.items = { ...fresh().items, ...(doc.items ?? next.items), spins: next.items.spins }
+  const next = { ...fresh(), ...stored() }
+  const base = fresh()
+  for (const k of SYNCED) next[k] = doc[k] !== undefined ? doc[k] : base[k]
+  next.items = { ...base.items, ...doc.items, spins: save.items.spins }
+  if (!next.tools?.owned) next.tools = base.tools
   next.synced = true
   next.dirty = false
   load(next)
@@ -155,7 +102,6 @@ export function applyServer({ spins, ...fields }) {
 export function markSynced() {
   save.synced = true
   save.dirty = false
-  persist()
 }
 
 // --- Money and items --------------------------------------------------------------------------

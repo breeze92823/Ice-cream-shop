@@ -1,5 +1,5 @@
 import { ACESFilmicToneMapping, Clock, Group, PCFSoftShadowMap, PerspectiveCamera, Scene, SRGBColorSpace, WebGLRenderer } from 'three'
-import { CAMERA, graphicsPreset, RENDER } from './config.js'
+import { CAMERA, graphicsPreset, RENDER, NET } from './config.js'
 import * as bloxity from './bloxity.js'
 import { install as installInput, onKey } from './input.js'
 import { installTouch } from './touch.js'
@@ -11,7 +11,7 @@ import { createLighting } from './lighting.js'
 import { createWorld } from './world.js'
 import { createLobby } from './lobby/index.js'
 import { createRun } from './run/index.js'
-import { initNet, sendEmote } from './net/net.js'
+import { hasServer, initNet, net, onSaveWarning, sendEmote } from './net/net.js'
 import { createRemotePlayers } from './net/remotePlayers.js'
 import { createPostFx } from './postfx.js'
 import { setNeonBloom } from './propkit.js'
@@ -191,6 +191,7 @@ initNet({
   inRun: () => run.active,
 })
 const others = createRemotePlayers(scene)
+onSaveWarning((text) => lobby.hud.toast(text, 'bad'))
 // Boxity's emote wheel and chat: played / shown here, and the emote relayed to the others.
 bloxity.onEmote((id) => {
   emotes.play(id)
@@ -258,7 +259,8 @@ renderer.setAnimationLoop(() => {
   // Loading ends once the scene has drawn and the avatar has had its chance (max ~5 s).
   if (shownLoading) {
     readySince += dt
-    if (avatarReady || readySince > 5) {
+    // The saved progress comes from the server: hold the screen for it, within reason.
+    if ((avatarReady && (net.loaded || !hasServer())) || readySince > NET.loadWait) {
       shownLoading = false
       bloxity.notifyFirstFrame()
     }

@@ -20,7 +20,9 @@ export const BOARDS = [
 export const SCREENS = { lobby: {}, panel: {}, results: {}, gameplay: {} }
 // The link to it (net/). Seconds unless noted.
 export const NET = {
-  saveDelay: 1.5, // after a change, before the save is sent
+  saveDelay: 0.5, // after a change, before the save is sent
+  warnAfter: 8, // after boot, before saying progress isn't being saved
+  loadWait: 6, // the loading screen waits this long for the saved progress
   coopRate: 6, // host snapshots of the shared shop per s (run/coop.js)
   coopTimeout: 3, // s a guest waits for the host to answer an action
   requestTimeout: 6, // spin / daily / LIMITED answers
@@ -363,7 +365,6 @@ export const PARTY = {
 // Everything is bought with Cash (earned) — never premium currency (project rule).
 export const ECONOMY = {
   startCash: 1000,
-  saveKey: 'icecream-run-save-v1',
   // Upgrades at the UPGRADES building: price(level) = base * growth^level.
   upgrades: [
     { id: 'money', name: 'Money Multi', color: '#36c24a', dark: '#1d7d2b', icon: 'up', base: 480, growth: 1.55, max: 10, value: (l) => `x${(1 + l * 0.2).toFixed(1)}` },

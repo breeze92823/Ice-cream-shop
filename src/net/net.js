@@ -1,21 +1,29 @@
 // Colyseus link to ../Ice-cream-shop-backend (room "world").
-// Signed-in players' progress lives on the server: on join it answers with `progress` (the saved
-// doc -> save.hydrate), `noProgress` (new account, guest or no database: keep the browser copy and
-// send it) or `serverError` (the save could not be read: never overwrite it). After that
-// snapshot() goes out as `saveProgress` shortly after every change, and when the tab hides.
-// For stored accounts the server also owns the Free Spin wheel and Daily Rewards
-// (serverRewards()); guests and offline players use the browser's own rules (ui/panels.js).
-// It sends the lobby leaderboards, carries the LIMITED stock, and relays the roster that
-// remotePlayers.js draws.
-// Never throws and never blocks play: without a server the game runs on the browser save.
+// All progress lives on the server; nothing about it is saved in the browser. On join the server
+// answers `progress` (the saved doc -> save.hydrate), `noProgress` (a new player, or no database)
+// or `serverError` (the save could not be read: never overwrite it). After that snapshot() goes
+// out as `saveProgress` shortly after every change, and when the tab hides. Guests are saved too,
+// under a key the server mints: that key is all the browser holds.
+// For stored players the server also owns the Free Spin wheel and Daily Rewards
+// (serverRewards()); offline they run in memory (ui/panels.js). It sends the lobby leaderboards,
+// carries the LIMITED stock, and relays the roster that remotePlayers.js draws.
+// Never throws and never blocks play: without a server progress lasts the page only.
 import { Client } from '@colyseus/sdk'
 import { DEV_MODE, NET, SERVER_URL } from '../config.js'
-import { applyServer, claimGuestSave, flush, hydrate, markSynced, onChange, save, snapshot, useOwner } from '../save.js'
+import { applyServer, hydrate, markSynced, onChange, save, snapshot, useOwner } from '../save.js'
 import {
   authState, canResolveServer, getEquippedAvatar, getOutfitKey, getPfp, getProportions, getToken, launchRoomId, locateRoom, partyJoined, reportPlayer, resolveServerEndpoint, subscribeAuth, updateRoom,
 } from '../bloxity.js'
 
-export const net = { room: null, connected: false, loaded: false, persisted: false, leaderboard: null, username: '' }
+export const net = { room: null, connected: false, loaded: false, persisted: false, replaced: false, leaderboard: null, username: '' }
+
+// fn(text) when the player should know their progress isn't being saved.
+const warnListeners = new Set()
+export function onSaveWarning(fn) {
+  warnListeners.add(fn)
+  return () => warnListeners.delete(fn)
+}
+const warn = (text) => warnListeners.forEach((fn) => fn(text))
 
 export const hasServer = () => !!(SERVER_URL || canResolveServer())
 // The wheel and daily reward are the server's for this player.
@@ -25,34 +33,43 @@ let clockOffset = 0
 export const rewardNow = () => Date.now() + (serverRewards() ? clockOffset : 0)
 
 // --- Identity ---------------------------------------------------------------------------------
-// Signed-in players use their Bloxity id; everyone else a per-browser guest id (never saved on
-// the server). Dev mode (no SDK) plays as a per-browser dev id so a local server with Mongo keeps
-// its progress.
-function storedId(key, make) {
+// Signed-in players are named by their Bloxity token. Guests send the key the server gave this
+// browser ('' the first time). Dev mode (no SDK) plays as a per-browser dev id so a local server
+// with a database keeps its progress. These ids are all the browser stores.
+const GUEST_KEY = 'icecream.guestKey'
+let guestKey = ''
+function stored(key, make) {
   try {
-    let id = localStorage.getItem(key)
-    if (!id) localStorage.setItem(key, (id = make()))
-    return id
+    let value = localStorage.getItem(key)
+    if (!value && make) localStorage.setItem(key, (value = make()))
+    return value || ''
   } catch {
-    return make()
+    return make ? make() : ''
+  }
+}
+function keepGuestKey(key) {
+  guestKey = key
+  try {
+    localStorage.setItem(GUEST_KEY, key)
+  } catch {
+    // Storage blocked: the guest save lasts the page.
   }
 }
 const rand = () => Math.random().toString(36).slice(2, 10)
-const isGuestId = (id) => id.startsWith('guest-')
 
+// { owner, ...join options }. owner: 'guest' or the account id (whose copy is in memory).
 function identity() {
+  guestKey ||= stored(GUEST_KEY)
   if (DEV_MODE) {
-    const id = storedId('icecream.dev', () => `dev-${rand()}`)
-    return { userId: id, username: `Dev ${id.slice(4, 8)}` }
+    const id = stored('icecream.dev', () => `dev-${rand()}`)
+    return { owner: id, userId: id, username: `Dev ${id.slice(4, 8)}`, guestKey }
   }
   const u = authState.user
   const id = u && (u._id || u.id || u.userId || u.uid)
-  // A guest may carry a token too: the server then saves them under their verified guest id.
-  if (!id) return { userId: storedId('icecream.guest', () => `guest-${rand()}`), username: String(authState.guest?.displayName || authState.guest?.username || 'Guest'), token: getToken() }
-  // The server trusts only the token; userId names this browser's copy of the save.
-  return { userId: String(id), username: String(u.displayName || u.username || u.name || 'Player'), token: getToken() }
+  if (!id) return { owner: 'guest', username: String(authState.guest?.displayName || authState.guest?.username || 'Guest'), token: getToken(), guestKey }
+  // The server trusts only the token.
+  return { owner: String(id), userId: String(id), username: String(u.displayName || u.username || u.name || 'Player'), token: getToken(), guestKey }
 }
-const ownerOf = (userId) => (isGuestId(userId) ? '' : userId)
 
 // --- Sending ----------------------------------------------------------------------------------
 function send(type, payload) {
@@ -63,7 +80,7 @@ function send(type, payload) {
   }
 }
 
-let sentId = ''
+let sentId = '' // the identity the server was last told (its owner)
 let saveTimer = 0
 function saveNow() {
   clearTimeout(saveTimer)
@@ -198,20 +215,19 @@ function keepClock(msg) {
 
 function onLoad(msg, found) {
   keepClock(msg)
+  if (typeof msg?.guestKey === 'string') keepGuestKey(msg.guestKey)
   net.loaded = true
   net.persisted = msg?.persisted === true
-  if (!net.persisted) return
+  if (!net.persisted) return warn("Progress isn't being saved right now")
   if (found) {
-    // This browser's copy wins only if it holds unsent changes newer than the server's save.
+    // After a reconnect, changes made while away win if they are newer than the server's save.
     if (save.synced && save.dirty && save.savedAt > (msg.savedAt ?? 0)) saveNow()
     else hydrate(msg)
     return
   }
-  // A new account: keep the browser copy, hand over its wheel / daily state, and store it.
-  claimGuestSave()
-  send('adopt', { spins: save.items.spins || 0, wheelAt: save.wheelAt, dailyAt: save.dailyAt, dailyStreak: save.dailyStreak })
-  save.dirty = true
-  saveNow()
+  // A new player: whatever was done before this answer is theirs.
+  if (save.dirty) saveNow()
+  else markSynced()
 }
 
 function attach(room) {
@@ -222,13 +238,12 @@ function attach(room) {
   sentEmote = ''
   for (const type of ['pad', 'party', 'partyDenied', 'partyStart']) room.onMessage(type, (m) => emitParty(type, m))
   for (const type of ['coopState', 'coopOp', 'coopRes']) room.onMessage(type, (m) => coopListeners.forEach((fn) => fn(type, m)))
-  // The `wheel` and `daily` that follow a new account's load are its server defaults; the
-  // `adopt` answers replace them with the browser's.
   room.onMessage('progress', (msg) => onLoad(msg, true))
   room.onMessage('noProgress', (msg) => onLoad(msg, false))
   room.onMessage('serverError', () => {
     net.loaded = false
     console.warn('[net] the server could not read the saved progress; saving there is off for this session')
+    warn("Couldn't load your progress: nothing will be saved")
   })
   const rewards = (msg, keys) => {
     if (!net.persisted || typeof msg?.[keys[0]] !== 'number') return
@@ -248,17 +263,25 @@ function attach(room) {
     net.leaderboard = data
     for (const fn of boardListeners) fn(data)
   })
-  room.onLeave(() => {
+  room.onLeave((code) => {
     if (net.room !== room) return
     net.room = null
     net.connected = false
     net.loaded = false
     updateRoom('')
     emitParty('lost')
+    // Replaced by a newer session on the same save (another tab): stay out, or the two would
+    // keep throwing each other off.
+    if (code === REPLACED) {
+      net.replaced = true
+      return warn('You are playing in another tab: this one is no longer saved')
+    }
+    warn('Connection lost: reconnecting')
     setTimeout(connect, NET.retry * 1000)
   })
 }
 
+const REPLACED = 4001 // backend REPLACED_CODE
 let launchRoom = launchRoomId()
 async function joinLaunchRoom(options) {
   const id = launchRoom
@@ -276,18 +299,18 @@ async function joinLaunchRoom(options) {
 
 async function joinAnyRoom(options) {
   if (SERVER_URL) return { room: await new Client(SERVER_URL).joinOrCreate('world', options), relay: '' }
-  const { endpoint, relayRoomId } = await resolveServerEndpoint(/^(guest|dev)-/.test(options.userId) ? undefined : options.userId)
+  const { endpoint, relayRoomId } = await resolveServerEndpoint(/^dev-/.test(options.userId) ? undefined : options.userId)
   return { room: await new Client(endpoint).joinOrCreate('world', options), relay: relayRoomId }
 }
 
 let connecting = false
 let retryIn = NET.retry
 async function connect() {
-  if (!hasServer() || connecting || net.connected) return
+  if (!hasServer() || connecting || net.connected || net.replaced) return
   connecting = true
   try {
-    const id = identity()
-    sentId = id.userId
+    const { owner, ...id } = identity()
+    sentId = owner
     net.username = id.username
     // Presence rides along so the others draw the newcomer right away.
     const pose = poseNow()
@@ -301,9 +324,9 @@ async function connect() {
     updateRoom(relay ? `${relay}~${room.roomId}` : room.roomId)
     partyJoined(room.roomId)
     // Auth moved on while joining.
-    if (identity().userId !== sentId) onAuth()
+    if (identity().owner !== sentId) onAuth()
   } catch (err) {
-    console.info(`[net] could not reach the server (retrying in ${retryIn}s); playing on the browser save`, err?.message ?? err)
+    console.info(`[net] could not reach the server (retrying in ${retryIn}s); progress is not saved meanwhile`, err?.message ?? err)
     setTimeout(connect, retryIn * 1000)
     retryIn = Math.min(retryIn * 2, NET.retryMax)
   } finally {
@@ -313,14 +336,15 @@ async function connect() {
 
 function onAuth() {
   if (!authState.ready) return
-  const id = identity()
-  // Send what the previous identity still owes, then switch to this one's browser copy.
-  if (id.userId !== sentId) saveNow()
-  useOwner(ownerOf(id.userId))
+  const { owner, ...id } = identity()
+  const switched = owner !== sentId
+  // Send what the previous identity still owes, then clear the copy in memory for this one.
+  if (switched) saveNow()
+  useOwner(owner)
   net.username = id.username
   if (!net.connected) return void connect()
-  if (id.userId !== sentId) {
-    sentId = id.userId
+  if (switched) {
+    sentId = owner
     net.loaded = false
     net.persisted = false
   }
@@ -331,16 +355,14 @@ function onAuth() {
 export function initNet({ pose, inRun }) {
   getPose = pose
   getInRun = inRun
-  if (!hasServer()) return console.info('[net] no server configured; progress is kept in this browser')
+  // Say so once if nothing is being saved a while after boot.
+  setTimeout(() => !net.persisted && !net.replaced && warn("Not connected: progress isn't being saved"), NET.warnAfter * 1000)
+  if (!hasServer()) return console.info('[net] no server configured; progress lasts the page only')
   onChange((_, what) => {
     if (what !== 'sync' && !saveTimer) saveTimer = setTimeout(saveNow, NET.saveDelay * 1000)
   })
-  const leaving = () => {
-    saveNow()
-    flush()
-  }
-  window.addEventListener('pagehide', leaving)
-  document.addEventListener('visibilitychange', () => document.hidden && leaving())
+  window.addEventListener('pagehide', saveNow)
+  document.addEventListener('visibilitychange', () => document.hidden && saveNow())
   subscribeAuth(onAuth)
   setInterval(() => {
     syncPresence()

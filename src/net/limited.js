@@ -6,22 +6,7 @@
 import { SERVER_URL as BASE } from '../config.js'
 import { net, requestLimited, requestLimitedClaim } from './net.js'
 
-const LOCAL_KEY = 'icecream.limited'
-
-function localSold() {
-  try {
-    return JSON.parse(localStorage.getItem(LOCAL_KEY) || '{}')
-  } catch {
-    return {}
-  }
-}
-function saveLocal(sold) {
-  try {
-    localStorage.setItem(LOCAL_KEY, JSON.stringify(sold))
-  } catch {
-    // Storage blocked: this session only.
-  }
-}
+const claimedHere = {} // offline stock: this page's own claims (nothing is stored)
 
 async function call(path, opts) {
   if (!BASE) return null
@@ -46,7 +31,7 @@ export async function limitedStock(id, total) {
   const r = await call(`/limited/${encodeURIComponent(id)}`)
   if (r && typeof r.left === 'number') return { left: r.left, total: r.total ?? total, online: true }
   // Offline: a believable worldwide count (most still left) minus this player's own claims.
-  const sold = localSold()[id] || 0
+  const sold = claimedHere[id] || 0
   return { left: Math.max(0, Math.round(total * 0.73) - sold), total, online: false }
 }
 
@@ -59,10 +44,8 @@ export async function claimLimited(id, total) {
   }
   const r = await call(`/limited/${encodeURIComponent(id)}/claim`, { method: 'POST' })
   if (r && typeof r.ok === 'boolean') return r
-  const sold = localSold()
-  const left = Math.round(total * 0.73) - (sold[id] || 0)
+  const left = Math.round(total * 0.73) - (claimedHere[id] || 0)
   if (left <= 0) return { ok: false, reason: 'soldOut' }
-  sold[id] = (sold[id] || 0) + 1
-  saveLocal(sold)
+  claimedHere[id] = (claimedHere[id] || 0) + 1
   return { ok: true, left: left - 1 }
 }
