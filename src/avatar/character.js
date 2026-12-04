@@ -157,3 +157,34 @@ export async function loadBaseCharacter() {
     return buildDefaultCharacter()
   }
 }
+
+// A player's uploaded custom character: the same 22 bones and units as player.glb with its own
+// joints and mesh, so it is scaled and animated the same way. Each file loads once and is cloned
+// per player. Rejects when it can't be loaded.
+const customFiles = new Map()
+export async function loadCustomRig(url) {
+  let file = customFiles.get(url)
+  if (!file) customFiles.set(url, (file = new GLTFLoader().loadAsync(url)))
+  let gltf
+  try {
+    gltf = await file
+  } catch (err) {
+    customFiles.delete(url)
+    throw err
+  }
+  const root = cloneSkeleton(gltf.scene)
+  root.name = 'character'
+  root.userData.custom = true
+  root.animations = gltf.animations || []
+  root.nodes = {}
+  root.traverse((o) => {
+    if (o.isMesh || o.isSkinnedMesh) {
+      o.castShadow = true
+      o.frustumCulled = false
+    }
+    if (o.name) root.nodes[o.name] = o
+  })
+  if (!root.nodes.Spine1 || !root.nodes.Neck1) throw new Error('not the standard rig')
+  root.scale.setScalar(PLAYER_DIMS.height / RIG_HEIGHT)
+  return root
+}

@@ -552,6 +552,7 @@ export function createNight(ctx) {
     hud.toast('The street lights went out!', 'bad')
   }
   function fixPower() {
+    if (ctx.coop.forward('fix', { kind: 'power' })) return
     S.power = true
     setPowerVisual(true)
     ctx.setPower?.(true)
@@ -563,6 +564,7 @@ export function createNight(ctx) {
     S.flick = -0.7 // flicker back on
   }
   function fixLights() {
+    if (ctx.coop.forward('fix', { kind: 'lights' })) return
     S.lights = true
     setLightsVisual(true)
     const m = cable.cuts[1].p
@@ -841,8 +843,37 @@ export function createNight(ctx) {
   }
 
   // --- Public ------------------------------------------------------------------------------
+  let remote = false // co-op guest
   const api = {
     reset,
+    setRemote(on) {
+      remote = on
+    },
+    snapshot: () => ({ night: S.night, nights: S.nights, power: S.power, lights: S.lights, powerKind: S.powerKind }),
+    apply(s) {
+      if (s.night && !S.night) api.dusk()
+      else if (!s.night && S.night) api.dawn()
+      S.nights = s.nights
+      if (!s.power && S.power) {
+        cutPower()
+        S.powerKind = s.powerKind
+      } else if (s.power && !S.power) {
+        S.power = true
+        setPowerVisual(true)
+        ctx.setPower?.(true)
+        if (S.game) S.game.close()
+        S.flick = -0.7
+      }
+      if (!s.lights && S.lights) cutLights()
+      else if (s.lights && !S.lights) {
+        S.lights = true
+        setLightsVisual(true)
+      }
+    },
+    remoteFix(kind) {
+      if (kind === 'power' && !S.power) fixPower()
+      else if (kind === 'lights' && !S.lights) fixLights()
+    },
     hud: nhud,
     isInside: (lx, lz) => insideShop(lx, lz),
     get isNight() {
@@ -939,7 +970,9 @@ export function createNight(ctx) {
           if (S.power) repairs.push('power')
           if (S.lights) repairs.push('lights')
           let pick
-          if (S.first) pick = 'power'
+          // A co-op guest only meets its own monsters: what breaks is the host's.
+          if (remote) pick = !inside && !S.monster && Math.random() < N.dangerChance ? (Math.random() < 0.58 ? 'stalker' : 'watcher') : null
+          else if (S.first) pick = 'power'
           else if (!inside && !S.monster && (Math.random() < N.dangerChance || !repairs.length)) pick = Math.random() < 0.58 ? 'stalker' : 'watcher'
           else pick = repairs[Math.floor(Math.random() * repairs.length)]
           S.first = false

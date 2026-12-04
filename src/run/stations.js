@@ -9,7 +9,7 @@
 //                    the serving window, the front windows and the exit (colliders while
 //                    down), red alarm beacons on the ceiling
 //   exit door        swings open when you come near (not while the shutters are down)
-import { CanvasTexture, CylinderGeometry, Group, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, PlaneGeometry, Quaternion, SRGBColorSpace, Sprite, SpriteMaterial, TorusGeometry, Vector3 } from 'three'
+import { BufferAttribute, CanvasTexture, CylinderGeometry, Group, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, PlaneGeometry, Quaternion, SRGBColorSpace, Sprite, SpriteMaterial, TorusGeometry, Vector3 } from 'three'
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js'
 import { RUN } from '../config.js'
 import { RAPIER, addFixed } from '../physics.js'
@@ -20,7 +20,7 @@ import { GEO, OX, OZ, mat, tex } from './kit.js'
 import { iceMaterial } from './freezer.js'
 import { CEIL, COUNTER_TOP, EXIT, FLOOR, IN, ST } from './interior.js'
 import { DOOR, SHOP, WINDOW } from './shop.js'
-import { blenderHead, coneModel, scoopBall } from './models.js'
+import { blenderHead, coneModel, lumpyBallGeometry } from './models.js'
 
 const W = (x, y, z) => new Vector3(OX + x, y, OZ + z)
 
@@ -107,18 +107,30 @@ export function labelSprite(h = 0.8, { top = '#7cf05c', bottom = '#2bb02a', rim 
 }
 
 // Ice cream surface (cream with soft swirls), repainted + dug into while scooping.
-function paintCream(ctx, w, h, color = '#f3ead6') {
+function paintCream(ctx, w, h, color = '#f6efe0') {
   ctx.fillStyle = color
   ctx.fillRect(0, 0, w, h)
   ctx.lineCap = 'round'
-  for (let i = 0; i < 26; i++) {
-    const x = (i * 97) % w
-    const y = (i * 53) % h
-    ctx.strokeStyle = i % 2 ? 'rgba(255,255,255,0.45)' : 'rgba(120,100,70,0.10)'
-    ctx.lineWidth = 6 + (i % 4) * 3
+  const k = w / 256
+  // Soft swirls of lighter and slightly warmer cream.
+  for (let i = 0; i < 46; i++) {
+    const x = (i * 97 * k) % w
+    const y = (i * 53 * k + i * i * 3) % h
+    ctx.strokeStyle = i % 3 === 0 ? 'rgba(150,120,80,0.08)' : 'rgba(255,255,255,0.5)'
+    ctx.lineWidth = (5 + (i % 4) * 3) * k
     ctx.beginPath()
-    ctx.arc(x, y, 18 + (i % 5) * 7, i, i + 2.4)
+    ctx.arc(x, y, (16 + (i % 5) * 8) * k, i, i + 2.2)
     ctx.stroke()
+  }
+  // Frost speckle + tiny ice crystals: the grain of frozen cream.
+  for (let i = 0; i < 2600; i++) {
+    const x = (Math.sin(i * 12.9898) * 43758.5453 % 1 + 1) % 1
+    const y = (Math.sin(i * 78.233) * 12543.123 % 1 + 1) % 1
+    const big = i % 7 === 0
+    ctx.fillStyle = i % 2 ? `rgba(255,255,255,${big ? 0.7 : 0.4})` : `rgba(160,130,95,${big ? 0.12 : 0.07})`
+    ctx.beginPath()
+    ctx.arc(x * w, y * h, (big ? 1.8 : 0.9) * k, 0, Math.PI * 2)
+    ctx.fill()
   }
 }
 
@@ -308,30 +320,74 @@ export function buildStations(scene, updates, { fx, sfx, getPlayer }) {
     void c
   }
   scene.add(bake(tg, true))
-  const surfC = makeCanvas(256, 384)
+  // The cream: a subdivided heightfield (not a flat plane) so scooping carves real trenches
+  // with pushed-up ridges along their sides. `rest` is the untouched, softly lumpy surface;
+  // `hgt` the live height offset; dug parts shade darker / warmer through vertex colours.
+  const surfC = makeCanvas(512, 768)
   const surfX = surfC.getContext('2d')
-  paintCream(surfX, 256, 384)
+  paintCream(surfX, 512, 768)
   const surfT = new CanvasTexture(surfC)
   surfT.colorSpace = SRGBColorSpace
-  const surfMat = new MeshStandardMaterial({ map: surfT, roughness: 0.8 })
-  const surface = new Mesh(new PlaneGeometry(TRAY.w - 0.02, TRAY.d - 0.02), surfMat)
-  surface.rotation.x = -Math.PI / 2
+  const surfMat = new MeshStandardMaterial({ map: surfT, roughness: 0.62, vertexColors: true })
+  const SW = TRAY.w - 0.02
+  const SD = TRAY.d - 0.02
+  const NX = 56
+  const NZ = 80
+  const surfGeo = new PlaneGeometry(SW, SD, NX, NZ).rotateX(-Math.PI / 2)
+  const sPos = surfGeo.attributes.position
+  const VN = sPos.count
+  const rest = new Float32Array(VN)
+  const hgt = new Float32Array(VN)
+  const sCol = new Float32Array(VN * 3).fill(1)
+  surfGeo.setAttribute('color', new BufferAttribute(sCol, 3))
+  for (let i = 0; i < VN; i++) {
+    const x = sPos.getX(i)
+    const z = sPos.getZ(i)
+    // Soft scalloped swirls (scoop marks of whoever filled the tray) + a meniscus at the walls.
+    const swirl = Math.sin(x * 17 + Math.sin(z * 9) * 2.2) * Math.sin(z * 14 + Math.cos(x * 11) * 1.8)
+    const edge = Math.max(0, 1 - Math.min(SW / 2 - Math.abs(x), SD / 2 - Math.abs(z)) / 0.06)
+    rest[i] = swirl * 0.006 + Math.sin(x * 41 + z * 37) * 0.0015 + edge * edge * 0.018
+    hgt[i] = rest[i]
+    sPos.setY(i, rest[i])
+  }
+  surfGeo.computeVertexNormals()
+  const surface = new Mesh(surfGeo, surfMat)
   surface.position.set(trayC.x, trayC.y + 0.14, trayC.z)
+  surface.receiveShadow = true
   surface.visible = false
   scene.add(surface)
+  let surfDirty = false
+  let relaxT = 0 // > 0 while the tray levels itself out again
+  let fillK = 0
+  const vIndex = (ix, iz) => iz * (NX + 1) + ix
+  function commitSurface() {
+    for (let i = 0; i < VN; i++) {
+      sPos.setY(i, hgt[i])
+      const dug = Math.max(0, Math.min(1, (rest[i] - hgt[i]) / 0.07))
+      const ridge = Math.max(0, Math.min(1, (hgt[i] - rest[i]) / 0.03))
+      const k = 1 - dug * 0.16 + ridge * 0.04
+      sCol[i * 3] = Math.min(1, k)
+      sCol[i * 3 + 1] = Math.min(1, k - dug * 0.035)
+      sCol[i * 3 + 2] = Math.min(1, k - dug * 0.09)
+    }
+    sPos.needsUpdate = true
+    surfGeo.attributes.color.needsUpdate = true
+    surfGeo.computeVertexNormals()
+    surfDirty = false
+  }
   // The cone being filled (0-3 scoops shown as separate balls so each lands with a bounce).
   const activeCone = coneModel(0)
   activeCone.position.set(holder.x, holder.y + 0.1, holder.z)
   scene.add(activeCone)
-  const ballGeoMesh = scoopBall()
   const balls = []
   for (let i = 0; i < 3; i++) {
-    const b = new Mesh(ballGeoMesh.geometry, mat('#f6ecd6', { roughness: 0.7 }))
+    const b = new Mesh(lumpyBallGeometry(3, i + 2), new MeshStandardMaterial({ color: '#f6ecd6', roughness: 0.55, vertexColors: true }))
     b.visible = false
     b.castShadow = true
     scene.add(b)
-    balls.push({ m: b, pop: 0 })
+    balls.push({ m: b, pop: 0, spin: i * 2.1 })
   }
+  let coneWob = 0
   const ballPos = (i) => W(SC.x, COUNTER_TOP + 0.1 + 0.5 + i * 0.17, SC.z + 0.85)
   let coneFly = 0
   const coneFrom = new Vector3()
@@ -342,38 +398,75 @@ export function buildStations(scene, updates, { fx, sfx, getPlayer }) {
     // units 0..max: the cream level in the tray.
     setUnits(n, max) {
       surface.visible = n > 0
-      const k = Math.min(1, n / max)
-      surface.position.y = trayC.y + 0.14 + 0.32 * k
+      fillK = Math.min(1, n / max)
+      surface.position.y = trayC.y + 0.14 + 0.32 * fillK
     },
     setColor(hex) {
       surfMat.color.set(hex === '#f6ecd6' ? '#ffffff' : hex)
     },
-    // Digs a trench at tray-local (u, v) in 0..1 (u along x, v along z) of radius r (0..1).
-    dig(u, v, r = 0.09, depth = 0.5) {
-      const x = u * 256
-      const y = v * 384
-      const g = surfX.createRadialGradient(x, y, 2, x, y, r * 256)
-      g.addColorStop(0, `rgba(150,122,82,${0.35 * depth})`)
-      g.addColorStop(0.7, `rgba(190,165,120,${0.25 * depth})`)
-      g.addColorStop(1, 'rgba(255,255,255,0)')
-      surfX.fillStyle = g
-      surfX.beginPath()
-      surfX.arc(x, y, r * 256, 0, Math.PI * 2)
-      surfX.fill()
-      surfX.strokeStyle = 'rgba(255,255,255,0.35)'
-      surfX.lineWidth = 3
-      surfX.beginPath()
-      surfX.arc(x - 3, y - 3, r * 230, 3.6, 5.6)
-      surfX.stroke()
-      surfT.needsUpdate = true
+    // World height of the cream at world (x, z).
+    heightAt(x, z) {
+      const fx = Math.max(0, Math.min(NX, ((x - trayC.x + SW / 2) / SW) * NX))
+      const fz = Math.max(0, Math.min(NZ, ((z - trayC.z + SD / 2) / SD) * NZ))
+      const ix = Math.min(NX - 1, Math.floor(fx))
+      const iz = Math.min(NZ - 1, Math.floor(fz))
+      const tx = fx - ix
+      const tz = fz - iz
+      const h0 = hgt[vIndex(ix, iz)] * (1 - tx) + hgt[vIndex(ix + 1, iz)] * tx
+      const h1 = hgt[vIndex(ix, iz + 1)] * (1 - tx) + hgt[vIndex(ix + 1, iz + 1)] * tx
+      return surface.position.y + h0 * (1 - tz) + h1 * tz
     },
+    // Carves a round-bottomed groove at world (x, z), radius r (m), up to `depth` below the
+    // untouched surface, and heaps what it pushes aside into a ridge around it. Returns how
+    // much cream was actually removed in m^3 (0 along an already dug trench floor).
+    digAt(x, z, r = 0.1, depth = 0.07, strength = 1) {
+      const maxDepth = Math.min(depth, 0.035 + 0.3 * fillK)
+      const R = r * 1.7
+      const ix0 = Math.max(0, Math.floor(((x - trayC.x + SW / 2 - R) / SW) * NX))
+      const ix1 = Math.min(NX, Math.ceil(((x - trayC.x + SW / 2 + R) / SW) * NX))
+      const iz0 = Math.max(0, Math.floor(((z - trayC.z + SD / 2 - R) / SD) * NZ))
+      const iz1 = Math.min(NZ, Math.ceil(((z - trayC.z + SD / 2 + R) / SD) * NZ))
+      let removed = 0
+      const lx = x - trayC.x
+      const lz = z - trayC.z
+      for (let iz = iz0; iz <= iz1; iz++) {
+        for (let ix = ix0; ix <= ix1; ix++) {
+          const i = vIndex(ix, iz)
+          const d = Math.hypot(sPos.getX(i) - lx, sPos.getZ(i) - lz)
+          if (d < r) {
+            const q = d / r
+            const target = rest[i] - maxDepth * Math.sqrt(1 - q * q)
+            if (hgt[i] > target) {
+              const cut = (hgt[i] - target) * Math.min(1, 0.55 * strength)
+              hgt[i] -= cut
+              removed += cut
+            }
+          } else if (d < R) {
+            // Ridge: cream shoved to the sides, highest just outside the groove.
+            const q = (d - r) / (R - r)
+            const lift = Math.sin(q * Math.PI) * 0.0045 * strength
+            hgt[i] = Math.min(rest[i] + 0.03, hgt[i] + lift)
+          }
+        }
+      }
+      if (removed > 0) surfDirty = true
+      return removed * (SW / NX) * (SD / NZ) // m^3
+    },
+    // Old canvas API (tray-local u, v in 0..1).
+    dig(u, v, r = 0.09, depth = 0.5) {
+      return this.digAt(trayC.x + (u - 0.5) * SW, trayC.z + (v - 0.5) * SD, r * SW, 0.07 * depth)
+    },
+    // The tray levels itself out again (new cream for the next cone).
     smooth() {
-      paintCream(surfX, 256, 384)
-      surfT.needsUpdate = true
+      relaxT = 1.2
     },
     // World point on the cream for tray-local (u, v).
     at(u, v, out) {
-      return out.set(trayC.x + (v - 0.5) * 0, 0, 0).set(trayC.x + (0.5 - u) * TRAY.w * -1, surface.position.y, trayC.z + (v - 0.5) * TRAY.d)
+      return out.set(trayC.x + (u - 0.5) * TRAY.w, surface.position.y, trayC.z + (v - 0.5) * TRAY.d)
+    },
+    // The cone in the holder wobbles (a scoop just landed on it).
+    bumpCone(k = 1) {
+      coneWob = Math.max(coneWob, k)
     },
     ballPos,
     // Show i scoops on the cone (the newest pops in).
@@ -582,14 +675,32 @@ export function buildStations(scene, updates, { fx, sfx, getPlayer }) {
     hopMesh.count = n
     if (n) hopMesh.instanceMatrix.needsUpdate = true
 
-    // Scoops popping onto the cone; the finished cone flying off.
+    // The cream heightfield: level out after a cone, rebuild normals when dug.
+    if (relaxT > 0) {
+      relaxT = Math.max(0, relaxT - dt)
+      const k = Math.min(1, dt * 4)
+      for (let i = 0; i < VN; i++) hgt[i] += (rest[i] - hgt[i]) * k
+      if (relaxT === 0) hgt.set(rest)
+      surfDirty = true
+    }
+    if (surfDirty && surface.visible) commitSurface()
+
+    // Scoops popping onto the cone (squash and stretch); the cone wobbles; the finished
+    // cone flies off.
+    coneWob = Math.max(0, coneWob - dt * 1.6)
+    const wob = Math.sin(t * 26) * coneWob * coneWob * 0.12
+    if (coneFly === 0) activeCone.rotation.set(wob, 0, wob * 0.6)
     balls.forEach((b, i) => {
       if (!b.m.visible) return
       const p = ballPos(i)
-      b.pop = Math.max(0, b.pop - dt * 3)
-      const k = 1 + Math.sin(b.pop * Math.PI) * 0.35
+      b.pop = Math.max(0, b.pop - dt * 2.6)
+      const e = b.pop
+      // Lands squashed, springs tall, settles.
+      const k = 1 + Math.sin(e * Math.PI * 2.5) * e * 0.4
       b.m.position.copy(p)
-      b.m.scale.set(0.15 * k, 0.13 / k, 0.15 * k)
+      b.m.position.x += wob * 0.6 * (i + 1) * 0.3
+      b.m.scale.set(0.15 * k, (0.135 / k) * (1 - e * 0.1), 0.15 * k)
+      b.m.rotation.set(wob * (1 + i * 0.4), b.spin, wob * 0.6 * (1 + i * 0.4))
       if (coneFly > 0) b.m.position.add(v.copy(activeCone.position).sub(holder).sub(new Vector3(0, 0.1, 0)))
     })
     if (coneFly > 0) {

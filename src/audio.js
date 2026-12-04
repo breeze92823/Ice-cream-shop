@@ -10,6 +10,7 @@ import { AUDIO, COARSE_POINTER } from './config.js'
 let ctx = null
 let master, sfxBus, musicBus, ambBus, pinkBuf, whiteBuf
 let blenderVoice = null
+let scoopVoice = null
 let alarmVoice = null
 const prefs = { music: true, sfx: true }
 try {
@@ -18,6 +19,12 @@ try {
   // Defaults.
 }
 const prefListeners = new Set()
+// The portal's volume sliders (0..1; music is relative to its default of 80) and ad breaks.
+const portal = { master: 1, music: 1, ad: false }
+export function setVolume(kind, value) {
+  portal[kind] = value
+  applyLevels()
+}
 export const audioPrefs = () => ({ ...prefs })
 export function onAudioPrefs(fn) {
   prefListeners.add(fn)
@@ -41,7 +48,8 @@ function applyLevels() {
   const t = ctx.currentTime
   sfxBus.gain.setTargetAtTime(prefs.sfx ? AUDIO.sfx : 0, t, 0.05)
   ambBus.gain.setTargetAtTime(prefs.sfx ? AUDIO.ambience : 0, t, 0.3)
-  musicBus.gain.setTargetAtTime(prefs.music ? AUDIO.music * (1 - musicDuck) : 0, t, 0.6)
+  musicBus.gain.setTargetAtTime(prefs.music ? AUDIO.music * portal.music * (1 - musicDuck) : 0, t, 0.6)
+  master.gain.setTargetAtTime(portal.ad ? 0 : 0.9 * portal.master, t, 0.03)
 }
 // The night shift ducks the cheerful music (0 = full, 1 = silent).
 let musicDuck = 0
@@ -346,6 +354,108 @@ export const sfx = {
   scrape(level = 1) {
     if (!live() || !limit('scrape', 70)) return
     noise({ f: 700 + level * 900, q: 1.6, a: 0.02, d: 0.09, gain: 0.05 + level * 0.07, white: false })
+  },
+  // Continuous scoop drag through hard ice cream. speed 0..1 (drag speed), load 0..1 (how
+  // full the scoop is: the bed of the sound gets thicker and lower). A dense creamy
+  // rumble (pink noise, low band) + a soft crisp layer (frozen crystals) + random tiny
+  // crackles at speed. Silent at 0; the voice is built once and kept.
+  scoopDrag(speed = 0, load = 0) {
+    if (!live()) return
+    if (!scoopVoice) {
+      if (speed <= 0) return
+      const body = ctx.createBufferSource()
+      body.buffer = pinkBuf
+      body.loop = true
+      const bp = ctx.createBiquadFilter()
+      bp.type = 'bandpass'
+      bp.frequency.value = 520
+      bp.Q.value = 0.9
+      const lp = ctx.createBiquadFilter()
+      lp.type = 'lowpass'
+      lp.frequency.value = 1600
+      const bodyG = ctx.createGain()
+      bodyG.gain.value = 0.0001
+      body.connect(bp).connect(lp).connect(bodyG).connect(sfxBus)
+      const crisp = ctx.createBufferSource()
+      crisp.buffer = whiteBuf
+      crisp.loop = true
+      const hp = ctx.createBiquadFilter()
+      hp.type = 'bandpass'
+      hp.frequency.value = 3800
+      hp.Q.value = 1.4
+      const crispG = ctx.createGain()
+      crispG.gain.value = 0.0001
+      crisp.connect(hp).connect(crispG).connect(sfxBus)
+      // Slow wobble on the body filter so a long drag never sounds like static.
+      const wob = ctx.createOscillator()
+      wob.frequency.value = 3.3
+      const wobG = ctx.createGain()
+      wobG.gain.value = 90
+      wob.connect(wobG).connect(bp.frequency)
+      for (const n of [body, crisp, wob]) n.start()
+      scoopVoice = { bp, lp, hp, bodyG, crispG, speed: 0 }
+    }
+    const v = scoopVoice
+    const s = Math.max(0, Math.min(1, speed))
+    const t = ctx.currentTime
+    if (Math.abs(s - v.speed) > 0.01) {
+      v.speed = s
+      v.bodyG.gain.setTargetAtTime(Math.max(0.0001, s * (0.16 + load * 0.06)), t, s > 0 ? 0.03 : 0.07)
+      v.crispG.gain.setTargetAtTime(Math.max(0.0001, s * 0.035 * (1 - load * 0.5)), t, 0.04)
+      v.bp.frequency.setTargetAtTime(380 + s * 520 - load * 140, t, 0.06)
+      v.lp.frequency.setTargetAtTime(1100 + s * 1400, t, 0.06)
+      v.hp.frequency.setTargetAtTime(3200 + s * 1600, t, 0.06)
+    }
+    // Ice crystal crackles.
+    if (s > 0.15 && Math.random() < s * 0.55 && limit('crackle', 28)) {
+      noise({ t: t + Math.random() * 0.02, f: 2600 + Math.random() * 3200, q: 6, a: 0.001, d: 0.012 + Math.random() * 0.012, gain: 0.025 + s * 0.04 })
+    }
+  },
+  // The scoop pressing into the ice cream: a dense, soft "thuck".
+  scoopIn() {
+    if (!live() || !limit('scoopIn', 120)) return
+    const t = ctx.currentTime
+    noise({ t, type: 'lowpass', f: 900, f2: 180, a: 0.004, d: 0.16, gain: 0.2, white: false })
+    tone({ t, f: 150, f2: 70, a: 0.004, d: 0.12, gain: 0.16 })
+    noise({ t, f: 2600, q: 3, a: 0.001, d: 0.03, gain: 0.04 })
+    buzz(12)
+  },
+  // Progress milestones while the ball rolls up (k = 1..4): a soft rising bubble.
+  scoopTick(k = 1) {
+    if (!live()) return
+    const t = ctx.currentTime
+    const f = 520 * semi(k * 3)
+    tone({ t, f, f2: f * 1.5, a: 0.003, d: 0.07, gain: 0.06 })
+    tone({ t: t + 0.02, f: f * 2, a: 0.002, d: 0.05, gain: 0.02 })
+    buzz(8)
+  },
+  // The full ball breaking free of the tray: a creamy "shlup" + a sparkle.
+  scooped() {
+    if (!live()) return
+    const t = ctx.currentTime
+    noise({ t, f: 300, f2: 1500, q: 2.2, a: 0.01, d: 0.16, gain: 0.16, white: false })
+    tone({ t, f: 260, f2: 720, a: 0.005, d: 0.14, gain: 0.16 })
+    tone({ t: t + 0.09, f: 620, f2: 1240, a: 0.003, d: 0.08, gain: 0.08 })
+    bell(t + 0.1, 2093, 0.07, sfxBus, 0.8)
+    bell(t + 0.16, 2794, 0.05, sfxBus, 0.8)
+    buzz([15, 20, 25])
+  },
+  // Something flying through the air.
+  whoosh(len = 0.3) {
+    if (!live() || !limit('whoosh', 80)) return
+    noise({ f: 350, f2: 1500, q: 1.2, a: len * 0.45, d: len * 0.55, gain: 0.07 })
+  },
+  // A scoop landing on the cone (i = which scoop, so the stack climbs in pitch): a thick
+  // wet plop + a tiny squelch.
+  splat(i = 0) {
+    if (!live() || !limit('splat', 50)) return
+    const t = ctx.currentTime
+    const p = semi(i * 4)
+    tone({ t, f: 240 * p, f2: 95 * p, a: 0.003, d: 0.13, gain: 0.22 })
+    noise({ t, type: 'lowpass', f: 1200, f2: 220, a: 0.003, d: 0.14, gain: 0.18, white: false })
+    noise({ t: t + 0.03, f: 1800 * p, f2: 900 * p, q: 4, a: 0.002, d: 0.05, gain: 0.05 })
+    tone({ t: t + 0.05, f: 520 * p, f2: 780 * p, a: 0.002, d: 0.06, gain: 0.05 })
+    buzz(22)
   },
   // A finished cone: rising sparkle arpeggio.
   cone() {

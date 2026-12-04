@@ -11,12 +11,16 @@ import { createLighting } from './lighting.js'
 import { createWorld } from './world.js'
 import { createLobby } from './lobby/index.js'
 import { createRun } from './run/index.js'
-import { initNet } from './net/net.js'
+import { initNet, sendEmote } from './net/net.js'
 import { createRemotePlayers } from './net/remotePlayers.js'
 import { createPostFx } from './postfx.js'
 import { setNeonBloom } from './propkit.js'
 import { buildDefaultCharacter, loadBaseCharacter } from './avatar/character.js'
-import { applyProportions, attachEquippedAccessories } from './avatar/loader.js'
+import { applyProportions } from './avatar/loader.js'
+import { dressLook, undress } from './avatar/dress.js'
+import { makeEmotes } from './avatar/emotes.js'
+import { setVolume } from './audio.js'
+import { windowOpen } from './ui/hud.js'
 import { disposeAnimator, makeAnimator } from './avatar/animator.js'
 
 // Boot order: Bloxity SDK -> renderer -> Rapier (async wasm) -> ground + sky + lighting,
@@ -25,10 +29,18 @@ let lighting = null
 let renderer = null
 let postfx = null
 
+// The portal's "show FPS" setting.
+const fps = document.createElement('div')
+fps.style.cssText = 'position:fixed;right:max(6px,env(safe-area-inset-right));bottom:max(4px,env(safe-area-inset-bottom));z-index:30;font:600 13px Fredoka,sans-serif;color:#fff;text-shadow:0 1px 2px #000;pointer-events:none;display:none'
+document.body.appendChild(fps)
+
 // Settings come from the portal's settings menu (or their defaults offline).
 function applySetting(key, value) {
   if (key === 'camera_sensitivity') setCameraSensitivity(value)
   else if (key === 'fullscreen') bloxity.requestFullscreen(value)
+  else if (key === 'master_volume') setVolume('master', value / 100)
+  else if (key === 'music_volume') setVolume('music', value / 80)
+  else if (key === 'show_fps') fps.style.display = value ? '' : 'none'
   else if (key === 'graphics_quality' && renderer) {
     const next = graphicsPreset(value)
     renderer.shadowMap.enabled = next.shadows
@@ -109,10 +121,17 @@ let animator = null
 let generation = 0
 let avatarReady = false
 
+let emotes = null
 function setAvatar(next) {
-  if (avatar) playerGroup.remove(avatar)
+  if (avatar) {
+    playerGroup.remove(avatar)
+    undress(avatar)
+  }
   disposeAnimator(animator)
+  const emoting = emotes?.id
   avatar = next
+  emotes = makeEmotes(next) // before the animator touches the bind pose
+  if (emoting) emotes.play(emoting)
   avatar.visible = !isFirstPerson()
   playerGroup.add(avatar)
   animator = makeAnimator(avatar)
@@ -127,12 +146,12 @@ async function loadAvatar() {
   // The SDK fires twice per change (optimistic + confirmed); only the newest load may land.
   const mine = ++generation
   try {
-    const group = await loadBaseCharacter()
+    let group = await loadBaseCharacter()
     if (mine !== generation) return
-    const equipped = bloxity.authState.user ? bloxity.getEquippedAvatar() : null
-    await attachEquippedAccessories(group, equipped, { skinTextureUrl: bloxity.getSkinTextureUrl() })
-    if (mine !== generation) return
-    applyProportions(group, bloxity.authState.user ? bloxity.getProportions() : null)
+    // Guests wear a look too.
+    const equipped = bloxity.getEquippedAvatar()
+    if (equipped) group = await dressLook(group, { equipped, proportions: bloxity.getProportions(), outfit: bloxity.getOutfitKey(), skinUrl: bloxity.getSkinTextureUrl() })
+    if (mine !== generation) return undress(group)
     setAvatar(group)
   } finally {
     if (mine === generation) avatarReady = true
@@ -148,7 +167,8 @@ bloxity.subscribeAuth((s) => {
   }
 })
 bloxity.onAvatarChanged(loadAvatar)
-bloxity.onProportionsChanged(() => applyProportions(avatar, bloxity.getProportions()))
+// A custom character has its own proportions.
+bloxity.onProportionsChanged(() => !avatar.userData.custom && applyProportions(avatar, bloxity.getProportions()))
 bloxity.onRespawnRequest(respawnHere)
 
 // --- Modes + keys --------------------------------------------------------------
@@ -171,15 +191,41 @@ initNet({
   inRun: () => run.active,
 })
 const others = createRemotePlayers(scene)
+// Boxity's emote wheel and chat: played / shown here, and the emote relayed to the others.
+bloxity.onEmote((id) => {
+  emotes.play(id)
+  sendEmote(id)
+})
+bloxity.onChat((m) => {
+  if (m?.isLocalPlayer) bloxity.attachChatBubble(playerGroup, m)
+  else others.say(String(m?.userId ?? '').replace(/^legion_/, ''), m)
+})
+// Ads: the game stands still and silent for the break.
+let adBreak = false
+bloxity.onAdBreak((on) => {
+  adBreak = on
+  setVolume('ad', on)
+})
 
 // --- Loop -------------------------------------------------------------------
 const clock = new Clock()
 let shownLoading = true
+let frames = 0
+let fpsSince = 0
 let readySince = 0
 
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.1) // clamp huge frames (tab switch, breakpoint)
   const elapsed = clock.elapsedTime
+  if (adBreak) return
+  if (fps.style.display !== 'none') {
+    frames++
+    if (elapsed - fpsSince >= 0.5) {
+      fps.textContent = `${Math.round(frames / (elapsed - fpsSince))} FPS`
+      frames = 0
+      fpsSince = elapsed
+    }
+  }
 
   stepPhysics(dt) // runs the player controller + world at the fixed rate, interpolates bodies
   interpolatePlayer()
@@ -193,12 +239,19 @@ renderer.setAnimationLoop(() => {
     verticalVelocity: player.velocity.y,
     turn: 0,
   })
+  // Walking ends an emote.
+  if (emotes.id && Math.hypot(player.velocity.x, player.velocity.z) > 1) {
+    emotes.stop()
+    sendEmote('')
+  }
+  emotes.update(dt)
 
   updateCamera(camera, dt)
   world.update(dt, elapsed)
   if (run.active) run.update(dt)
   else lobby.update(dt, elapsed, camera, renderer.domElement.clientHeight)
-  others.update(dt, !run.active, p)
+  others.update(dt, run.active, p)
+  bloxity.screen(run.over ? 'results' : windowOpen() ? 'panel' : !run.active && lobby.party.state !== 'idle' ? 'lobby' : 'gameplay')
   lighting.update(dt, playerGroup.position)
   postfx.render()
 

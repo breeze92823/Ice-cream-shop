@@ -61,6 +61,7 @@ export function createShopRun(ctx) {
       multiScoop: () => sh.kitchen.multiScoop,
       handPos: () => new Vector3(player.renderPosition.x, player.renderPosition.y + 1.4, player.renderPosition.z),
       onCone: () => {
+        run.coop().tell('shop', { op: 'cone' })
         sh.tray--
         sh.cones.vanilla = (sh.cones.vanilla || 0) + 1
         sh.conesMade++
@@ -152,6 +153,7 @@ export function createShopRun(ctx) {
   const blendPerkMult = () => Math.pow(0.85, perkN('quickBlend'))
   // Carry capacity: the equipped tool, + Bigger Hands (the outdoor pad), + perks.
   function capacity() {
+    if (run.ex()) return run.ex().shopCap
     const t = RUN.tools[save.tools.equipped] || RUN.tools.bucket
     const lvl = save.tools.owned[save.tools.equipped] ?? 0
     const handsBonus = RUN.hands[run.hands()].cap - RUN.hands[0].cap
@@ -177,6 +179,7 @@ export function createShopRun(ctx) {
 
   // --- Actions --------------------------------------------------------------------------------
   function pickFloor() {
+    if (run.coop().forward('shop', { op: 'pickFloor' })) return
     const k = town.conveyor.takeFloor(Math.min(room(), RUN.shop.bowlMax))
     if (!k) return
     run.carry += k
@@ -185,13 +188,14 @@ export function createShopRun(ctx) {
     fx.burst(OX + p.x, 0.6, OZ + p.z, 6, { colors: ['#dff3ff', '#ffffff'], speed: 1.4, up: 2, size: 0.05, life: 0.4 })
   }
   function putInBlender() {
+    if (run.coop().forward('shop', { op: 'putInBlender' })) return
     const b = sh.bl
     const k = Math.min(run.carry, RUN.shop.bowlMax - b.load)
     if (k <= 0) return
     run.carry -= k
     b.load += k
     sh.blendIn += k
-    const p = player.renderPosition
+    const p = run.ex()?.pos ?? player.renderPosition
     stations.blender.feed(k, new Vector3(p.x, p.y + 1.5, p.z))
     // Blending starts once the cubes are in.
     b.blending = true
@@ -200,6 +204,7 @@ export function createShopRun(ctx) {
     sfx.whoosh()
   }
   function takeIceCream() {
+    if (run.coop().forward('shop', { op: 'takeIceCream' })) return
     const b = sh.bl
     const k = Math.min(b.ready, room())
     if (k <= 0) return
@@ -210,6 +215,7 @@ export function createShopRun(ctx) {
     fx.burst(stations.blender.bowl.x, stations.blender.bowl.y + 0.4, stations.blender.bowl.z, 10, { colors: ['#f6ecd6', '#ffffff', '#ffd21f'], speed: 1.6, up: 2.4, size: 0.06, life: 0.5 })
   }
   function addToTray() {
+    if (run.coop().forward('shop', { op: 'addToTray' })) return
     const k = Math.min(sh.tubs, RUN.shop.trayMax - sh.tray)
     if (k <= 0) return
     sh.tubs -= k
@@ -226,6 +232,7 @@ export function createShopRun(ctx) {
     scoop.enter(FLAVORS.vanilla.cream)
   }
   function takeTrayTubs() {
+    if (run.coop().forward('shop', { op: 'takeTrayTubs' })) return
     const k = line.takeTray(room())
     if (!k) return
     sh.tubs += k
@@ -233,6 +240,7 @@ export function createShopRun(ctx) {
     sfx.pop()
   }
   function takeCones() {
+    if (run.coop().forward('shop', { op: 'takeCones' })) return
     const got = line.takeCones(room())
     let n = 0
     for (const [id, k] of Object.entries(got)) {
@@ -245,6 +253,7 @@ export function createShopRun(ctx) {
     fx.burst(OX + LINE.table.x0 - 1, BELT.top + 0.8, OZ + BELT.z, 14, { colors: SPRINKLES, speed: 2, up: 2.6, size: 0.06, life: 0.6 })
   }
   function giveCones() {
+    if (run.coop().forward('shop', { op: 'giveCones' })) return
     const c = customers.front()
     const have = coneCount()
     if (!c || have <= 0) return
@@ -285,7 +294,7 @@ export function createShopRun(ctx) {
     }
   }
   function report() {
-    if (run.time() < sh.shutUntil) return
+    if (run.time() < sh.shutUntil || run.coop().forward('shop', { op: 'report' })) return
     stations.emergency.press()
     const c = customers.report()
     sh.shutUntil = run.time() + RUN.shop.shutterTime
@@ -323,7 +332,7 @@ export function createShopRun(ctx) {
 
   function buyLine(id) {
     const price = { blender: RUN.line.blenderPrice, scooper: RUN.line.scooperPrice, flavor: RUN.line.flavorPrice }[id]
-    if (!run.pay(price)) return
+    if (run.coop().forward('shop', { op: 'buyLine', args: { id } }) || !run.pay(price)) return
     line.buy(id)
     hud.toast({ blender: 'Auto-Blender built! Belt ice blends itself now', scooper: 'Auto-Scooper built! Cones come off the line', flavor: 'Flavor Machine built! Pick a flavour' }[id], 'good')
   }
@@ -349,8 +358,19 @@ export function createShopRun(ctx) {
     sfx,
     toast: (t, k) => hud.toast(t, k),
     applyTools: () => {},
-    line,
+    // The Flavors panel: a guest's pick (bought or not) goes to the host too.
+    line: {
+      get state() {
+        return line.state
+      },
+      setFlavor(id) {
+        run.coop().tell('shop', { op: 'flavor', args: { id } })
+        line.setFlavor(id)
+      },
+    },
+    onKitchen: (id) => run.coop().tell('shop', { op: 'kitchen', args: { id } }),
     pickPerk(id) {
+      run.coop().tell('shop', { op: 'perk', args: { id } })
       if (sh.perks.length >= 3) {
         hud.toast('All three perk slots are full', 'bad')
         return false
@@ -364,6 +384,7 @@ export function createShopRun(ctx) {
       return true
     },
     rerollPerks() {
+      if (run.coop().tell('shop', { op: 'reroll' })) return
       sh.perkOffer = rollPerks()
       sh.perkRerolled = true
       sfx.whoosh()
@@ -484,7 +505,7 @@ export function createShopRun(ctx) {
     }
     // Perk offers at opening, noon and 3 PM.
     const at = RUN.perks.at
-    if (sh.perkTimes < at.length && run.minutes() >= at[sh.perkTimes] && sh.perks.length < 3) {
+    if (!remote && sh.perkTimes < at.length && run.minutes() >= at[sh.perkTimes] && sh.perks.length < 3) {
       sh.perkTimes++
       sh.perkOffer = rollPerks()
       sh.perkRerolled = false
@@ -529,9 +550,83 @@ export function createShopRun(ctx) {
     ]
   }
 
+  // --- Co-op (coop.js) ------------------------------------------------------------------------------
+  let remote = false // mirroring the host's shop
+  const remoteOps = {
+    pickFloor,
+    putInBlender,
+    takeIceCream,
+    addToTray,
+    takeTrayTubs,
+    takeCones,
+    giveCones,
+    report,
+    buyLine: ({ id }) => ['blender', 'scooper', 'flavor'].includes(id) && !line.state[id] && buyLine(id),
+    cone: () => {
+      if (sh.tray <= 0) return
+      sh.tray--
+      sh.conesMade++
+      stations.scoop.setUnits(sh.tray, RUN.shop.trayMax)
+    },
+    kitchen: ({ id }) => Object.hasOwn(sh.kitchen, id) && sh.kitchen[id] < RUN.shop.kitchen[id].prices.length && sh.kitchen[id]++,
+    perk: ({ id }) => (RUN.perks.list[id] || RUN.perks.cursed[id]) && panelCtx.pickPerk(id),
+    reroll: () => panelCtx.rerollPerks(),
+    flavor: ({ id }) => {
+      if (!FLAVORS[id]) return
+      line.state.flavorsOwned[id] = true
+      line.setFlavor(id)
+    },
+  }
+  const SHARED = ['bl', 'tray', 'rating', 'kitchen', 'perks', 'perkOffer', 'perkRerolled', 'perkTimes', 'blendIn', 'tubsTaken', 'trayAdded', 'conesMade', 'served', 'sold', 'bounties', 'noPower']
+  function snapshot() {
+    return {
+      sh: Object.fromEntries(SHARED.map((k) => [k, sh[k]])),
+      shut: sh.shutUntil ? sh.shutUntil - run.time() : 0,
+      line: line.state,
+      belt: town.conveyor.snapshot(),
+      queue: customers.snapshot(),
+    }
+  }
+  function apply(s) {
+    const tray = sh.tray
+    const perks = sh.perks.join()
+    Object.assign(sh, s.sh)
+    if (tray !== sh.tray && !scoop.active) {
+      stations.scoop.setUnits(sh.tray, RUN.shop.trayMax)
+      if (sh.tray > tray) stations.scoop.smooth()
+    }
+    if (perks !== sh.perks.join()) applyPerks()
+    if (s.shut > 0) {
+      if (!sh.shutUntil) {
+        stations.emergency.setShutters(true)
+        sfx.rattle()
+        hud.setAlarm(true)
+      }
+      sh.shutUntil = run.time() + s.shut
+    } else if (sh.shutUntil) sh.shutUntil = run.time() // update() reopens them
+    town.conveyor.apply(s.belt)
+    line.apply(s.line)
+    customers.apply(s.queue)
+  }
+
   return {
     reset,
     update,
+    snapshot,
+    apply,
+    remoteOp(op, args) {
+      if (Object.hasOwn(remoteOps, op)) remoteOps[op](args || {})
+    },
+    setRemote(on) {
+      remote = on
+      customers.setRemote(on)
+    },
+    // Shop goods in this player's hands.
+    hands: () => ({ tubs: sh.tubs, cones: { ...sh.cones } }),
+    setHands(inv) {
+      sh.tubs = Math.max(0, Math.min(99, Math.floor(inv.tubs) || 0))
+      sh.cones = Object.fromEntries(FLAVOR_IDS.map((id) => [id, Math.max(0, Math.min(99, Math.floor(inv.cones?.[id]) || 0))]).filter(([, n]) => n))
+    },
     findAction,
     quests,
     capacity,
@@ -539,6 +634,14 @@ export function createShopRun(ctx) {
     grabSlow,
     get scooping() {
       return scoop.active
+    },
+    // Dev: fill the tray and go straight into scoop mode.
+    debug: {
+      scoop() {
+        sh.tray = RUN.shop.trayMax
+        stations.scoop.setUnits(sh.tray, RUN.shop.trayMax)
+        scoop.enter(FLAVORS.vanilla.cream)
+      },
     },
     setActive(on) {
       customers.setActive(on)

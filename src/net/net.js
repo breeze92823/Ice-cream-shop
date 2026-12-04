@@ -12,7 +12,7 @@ import { Client } from '@colyseus/sdk'
 import { DEV_MODE, NET, SERVER_URL } from '../config.js'
 import { applyServer, claimGuestSave, flush, hydrate, markSynced, onChange, save, snapshot, useOwner } from '../save.js'
 import {
-  authState, canResolveServer, getEquippedAvatar, getPfp, getProportions, getSkinTextureUrl, launchRoomId, locateRoom, resolveServerEndpoint, subscribeAuth, updateRoom,
+  authState, canResolveServer, getEquippedAvatar, getOutfitKey, getPfp, getProportions, getToken, launchRoomId, locateRoom, partyJoined, reportPlayer, resolveServerEndpoint, subscribeAuth, updateRoom,
 } from '../bloxity.js'
 
 export const net = { room: null, connected: false, loaded: false, persisted: false, leaderboard: null, username: '' }
@@ -47,8 +47,10 @@ function identity() {
   }
   const u = authState.user
   const id = u && (u._id || u.id || u.userId || u.uid)
-  if (!id) return { userId: storedId('icecream.guest', () => `guest-${rand()}`), username: String(authState.guest?.displayName || authState.guest?.username || 'Guest') }
-  return { userId: String(id), username: String(u.displayName || u.username || u.name || 'Player') }
+  // A guest may carry a token too: the server then saves them under their verified guest id.
+  if (!id) return { userId: storedId('icecream.guest', () => `guest-${rand()}`), username: String(authState.guest?.displayName || authState.guest?.username || 'Guest'), token: getToken() }
+  // The server trusts only the token; userId names this browser's copy of the save.
+  return { userId: String(id), username: String(u.displayName || u.username || u.name || 'Player'), token: getToken() }
 }
 const ownerOf = (userId) => (isGuestId(userId) ? '' : userId)
 
@@ -91,8 +93,51 @@ function request(type, payload, answer) {
 export const requestSpin = () => request('spin', {}, 'spinResult')
 export const requestDaily = () => request('claimDaily', {}, 'dailyResult')
 export const buySpin = () => send('buySpin', {})
+export const requestAdSpin = (rewardToken) => request('adSpin', { rewardToken }, 'adSpinResult')
 export const requestLimited = () => request('limited', {}, 'limited')
 export const requestLimitedClaim = (id) => request('claimLimited', { id }, 'limitedResult')
+
+// --- Party pads and emotes (lobby/party.js; backend pads.ts) -----------------------------------
+const partyListeners = new Set()
+// fn(type: 'pad' | 'party' | 'partyDenied' | 'partyStart' | 'lost', msg)
+export function onParty(fn) {
+  partyListeners.add(fn)
+  return () => partyListeners.delete(fn)
+}
+const emitParty = (type, msg) => partyListeners.forEach((fn) => fn(type, msg))
+export const online = () => net.connected
+export const padPeek = (pad) => send('padPeek', { pad })
+export const padJoin = (req) => send('padJoin', req)
+export const padLeave = () => net.connected && send('padLeave', {})
+// --- Co-op relay (run/coop.js; backend coop.ts) ------------------------------------------------
+const coopListeners = new Set()
+// fn(type: 'coopState' | 'coopOp' | 'coopRes', msg)
+export function onCoop(fn) {
+  coopListeners.add(fn)
+  return () => coopListeners.delete(fn)
+}
+export const sendCoop = (type, msg) => net.connected && send(type, msg)
+export const leaveCoop = () => net.connected && send('coopLeave', {})
+export const yieldCoop = () => net.connected && send('coopYield', {})
+let sentEmote = ''
+export function sendEmote(id) {
+  if (id === sentEmote || !net.connected) return
+  send('emote', { id: (sentEmote = id) })
+}
+
+// "X joined you" toasts: first the players already here, then each newcomer.
+let seen = null
+function reportRoster() {
+  const players = roster()
+  if (!players) return
+  const first = !seen
+  seen ??= new Set()
+  players.forEach((p, id) => {
+    if (id === mySessionId() || seen.has(id) || !p.username) return
+    seen.add(id)
+    reportPlayer(p.username, first)
+  })
+}
 
 // --- Leaderboards -----------------------------------------------------------------------------
 const boardListeners = new Set()
@@ -106,21 +151,17 @@ export function onLeaderboard(fn) {
 // --- Presence (what the others draw: remotePlayers.js) ----------------------------------------
 let getPose = () => null
 let getInRun = () => false
-// The Bloxity look as the server relays it: JSON { equipped, proportions, skin }, length-capped
-// (the skin URL is dropped first when it does not fit). '' = the default character.
+// The Boxity look as the server relays it (guests have one too): JSON { equipped, proportions,
+// outfit }, length-capped. '' = the default character.
 function avatarJson() {
-  if (!authState.user) return ''
   const equipped = getEquippedAvatar()
   if (!equipped) return ''
-  for (const skin of [getSkinTextureUrl(), null]) {
-    try {
-      const json = JSON.stringify({ equipped, proportions: getProportions(), skin })
-      if (json.length <= NET.avatarMax) return json
-    } catch {
-      return ''
-    }
+  try {
+    const json = JSON.stringify({ equipped, proportions: getProportions(), outfit: getOutfitKey() })
+    return json.length <= NET.avatarMax ? json : ''
+  } catch {
+    return ''
   }
-  return ''
 }
 function poseNow() {
   const p = getPose()
@@ -177,6 +218,10 @@ function attach(room) {
   net.room = room
   net.connected = true
   net.loaded = false
+  seen = null
+  sentEmote = ''
+  for (const type of ['pad', 'party', 'partyDenied', 'partyStart']) room.onMessage(type, (m) => emitParty(type, m))
+  for (const type of ['coopState', 'coopOp', 'coopRes']) room.onMessage(type, (m) => coopListeners.forEach((fn) => fn(type, m)))
   // The `wheel` and `daily` that follow a new account's load are its server defaults; the
   // `adopt` answers replace them with the browser's.
   room.onMessage('progress', (msg) => onLoad(msg, true))
@@ -193,7 +238,7 @@ function attach(room) {
   room.onMessage('wheel', (m) => rewards(m, ['wheelAt', 'spins']))
   room.onMessage('daily', (m) => rewards(m, ['dailyAt', 'dailyStreak']))
   // The windows apply a spin / claim themselves (after the animation).
-  for (const type of ['spinResult', 'dailyResult', 'limited', 'limitedResult']) {
+  for (const type of ['spinResult', 'dailyResult', 'limited', 'limitedResult', 'adSpinResult']) {
     room.onMessage(type, (m) => {
       keepClock(m)
       waiting[type]?.(m)
@@ -209,6 +254,7 @@ function attach(room) {
     net.connected = false
     net.loaded = false
     updateRoom('')
+    emitParty('lost')
     setTimeout(connect, NET.retry * 1000)
   })
 }
@@ -253,6 +299,7 @@ async function connect() {
     retryIn = NET.retry
     attach(room)
     updateRoom(relay ? `${relay}~${room.roomId}` : room.roomId)
+    partyJoined(room.roomId)
     // Auth moved on while joining.
     if (identity().userId !== sentId) onAuth()
   } catch (err) {
@@ -295,6 +342,9 @@ export function initNet({ pose, inRun }) {
   window.addEventListener('pagehide', leaving)
   document.addEventListener('visibilitychange', () => document.hidden && leaving())
   subscribeAuth(onAuth)
-  setInterval(syncPresence, 1000)
+  setInterval(() => {
+    syncPresence()
+    reportRoster()
+  }, 1000)
   setInterval(sendPose, 1000 / NET.poseHz)
 }

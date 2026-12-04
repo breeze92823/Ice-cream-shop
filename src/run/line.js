@@ -783,6 +783,15 @@ export function buildLine(scene, updates, { fx, sfx, conveyor, getPlayer, stats 
       refresh(false)
     },
     refresh,
+    // Co-op guest: the host's machines.
+    apply(next) {
+      const built = ['blender', 'scooper', 'flavor'].filter((id) => next[id] && !st[id])
+      const had = `${st.blender}${st.scooper}${st.flavor}`
+      Object.assign(st, next)
+      if (had === `${st.blender}${st.scooper}${st.flavor}`) return
+      refresh(true)
+      for (const id of built) pop[id].start(id === 'blender' ? bl.group : id === 'flavor' ? fl.group : sc.group)
+    },
     buy(id) {
       st[id] = true
       refresh(true)

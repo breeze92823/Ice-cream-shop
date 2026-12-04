@@ -4,9 +4,12 @@
 //   waiting  - your slot with a crown, empty slots; full -> "Starting in 3";
 //              part-filled -> waits PARTY.fillWait s for players, then starts anyway
 //   start    - onStart({ chapter, mode, friendsOnly })
-// Leave (or walking off the pad) cancels. The server has no party matchmaking yet, so
-// nobody else joins a party; the fill timer is where it will plug in.
-import { PARTY } from '../config.js'
+// Leave (or walking off the pad) cancels. Connected to the server, the players on one pad are one
+// group (backend pads.ts): the first picks, the others join, the server counts down and `partyStart`
+// makes them a team. Offline the pad runs alone on the same timers.
+import { LOBBY, NET, PARTY } from '../config.js'
+import { friendIds } from '../bloxity.js'
+import { mySessionId, onParty, online, padJoin, padLeave, padPeek } from '../net/net.js'
 import { chapterUnlocked } from '../save.js'
 import { sfx } from '../audio.js'
 import { freeCursor, h, icon, portrait, tap } from '../ui/hud.js'
@@ -26,6 +29,78 @@ export function createParty(hud, { onStart, onLeave }) {
   let lastWhole = -1
   let panel = null
   let els = {}
+  let group = null // the server's view of this pad's group, while waiting online
+  let waitingOnline = false
+
+  const padIndex = (p) => LOBBY.pads.findIndex((q) => Math.hypot(q.x - p.x, q.z - p.z) < 0.5)
+
+  // Joins (or starts) this pad's group on the server.
+  async function joinGroup() {
+    const here = pad
+    const req = { pad: padIndex(pad), chapter: chapter.id, mode: mode.id, friendsOnly }
+    if (friendsOnly) req.friends = await friendIds()
+    if (pad === here && state === 'waiting') padJoin(req)
+  }
+
+  function showGroup(view) {
+    const nextMode = PARTY.modes.find((m) => m.id === view.mode)
+    const nextChapter = PARTY.chapters.find((c) => c.id === view.chapter)
+    if (!nextMode || !nextChapter) return
+    if (!chapterUnlocked(nextChapter)) {
+      hud.toast(`Win Chapter ${nextChapter.unlock} to join this party`, 'bad')
+      return leaveParty()
+    }
+    const rebuild = nextMode !== mode || nextChapter !== chapter || !els.slots
+    mode = nextMode
+    chapter = nextChapter
+    group = view
+    timer = view.startsIn / 1000
+    lastWhole = -1
+    if (rebuild) buildWaiting()
+    // This player first, then the others in join order.
+    const others = view.members.filter((m) => m.id !== mySessionId())
+    els.slots.forEach((s, i) => {
+      if (!i) return
+      const m = others[i - 1]
+      s.style.backgroundImage = m ? `url("${encodeURI(m.pfp || icon('cone', 96))}")` : ''
+      s.title = m?.name || ''
+    })
+  }
+
+  onParty((type, msg) => {
+    if (type === 'lost') {
+      if (state === 'waiting') waitingOnline = false // carry on alone on the local timer
+      return
+    }
+    if (!pad || state === 'idle' || state === 'starting') return
+    if (type === 'pad' && msg.pad === padIndex(pad) && msg.group && state === 'picking') {
+      const m = PARTY.modes.find((x) => x.id === msg.group.mode)
+      const c = PARTY.chapters.find((x) => x.id === msg.group.chapter)
+      if (m && c && msg.group.members.length < m.size && chapterUnlocked(c)) {
+        chapter = c
+        pickMode(m)
+      }
+    } else if (type === 'party' && msg.pad === padIndex(pad) && state === 'waiting') showGroup(msg)
+    else if (type === 'partyDenied') {
+      hud.toast(msg.reason === 'friends' ? 'That party is friends only' : 'That party is full', 'bad')
+      leaveParty()
+    } else if (type === 'partyStart' && msg.pad === padIndex(pad)) {
+      chapter = PARTY.chapters.find((c) => c.id === msg.chapter) ?? chapter
+      mode = PARTY.modes.find((m) => m.id === msg.mode) ?? mode
+      go()
+    }
+  })
+
+  function go() {
+    state = 'starting'
+    sfx.go()
+    close()
+    onStart({ chapter, mode, friendsOnly, pad }).finally(() => {
+      state = 'idle'
+      pad = null
+      mode = null
+    })
+  }
 
   function close() {
     if (!panel) return
@@ -113,8 +188,8 @@ export function createParty(hud, { onStart, onLeave }) {
     }
     const status = h('div', 'status ol')
     const sub = h('div', 'note ol', `${chapter.name} · ${chapter.place}`)
-    els = { status }
-    box.append(slots, status, sub, toggleEl())
+    els = { status, slots: [...slots.children] }
+    box.append(slots, status, sub)
     const head = header('btn-orange', `<img src="${icon('cone', 64)}" alt=""><span>${mode.name}</span>`)
     panel.append(head, box, actions())
     hud.root.append(panel)
@@ -126,10 +201,15 @@ export function createParty(hud, { onStart, onLeave }) {
     state = 'waiting'
     timer = m.size === 1 ? PARTY.fullCountdown : PARTY.fillWait
     lastWhole = -1
+    group = null
+    els = {}
     buildWaiting()
+    waitingOnline = online()
+    if (waitingOnline) joinGroup()
   }
 
   function leaveParty() {
+    if (waitingOnline) padLeave()
     const p = pad
     reset()
     sfx.padLeave()
@@ -158,14 +238,21 @@ export function createParty(hud, { onStart, onLeave }) {
       if (!chapterUnlocked(chapter)) chapter = PARTY.chapters[0]
       sfx.padEnter()
       buildPicking()
+      if (online()) padPeek(padIndex(p)) // someone may already be gathering here
     },
     // Player walked off the pad.
     exit() {
       if (state === 'idle' || state === 'starting') return
+      if (waitingOnline) padLeave()
+      waitingOnline = false
       reset()
       sfx.padLeave()
     },
-    cancel: reset,
+    cancel() {
+      if (waitingOnline) padLeave()
+      waitingOnline = false
+      reset()
+    },
     update(dt) {
       if (state === 'picking') {
         timer -= dt
@@ -173,23 +260,19 @@ export function createParty(hud, { onStart, onLeave }) {
         if (timer <= 0) pickMode(PARTY.modes[0])
       } else if (state === 'waiting') {
         timer -= dt
-        const full = mode.size === 1
+        const count = waitingOnline ? (group?.members.length ?? 1) : 1
+        const full = count >= mode.size
         const whole = Math.ceil(timer)
         if (whole !== lastWhole) {
           lastWhole = whole
           if (full || whole <= 3) sfx.tick(whole <= 1)
           els.status.classList.toggle('wait', !full)
-          els.status.textContent = full ? `Full! Starting in ${Math.max(1, whole)}` : `Waiting for players (1/${mode.size}) · ${Math.max(1, whole)}`
+          els.status.textContent = full ? `Full! Starting in ${Math.max(1, whole)}` : `Waiting for players (${count}/${mode.size}) · ${Math.max(1, whole)}`
         }
-        if (timer <= 0) {
-          state = 'starting'
-          sfx.go()
-          close()
-          onStart({ chapter, mode, friendsOnly, pad }).finally(() => {
-            state = 'idle'
-            pad = null
-            mode = null
-          })
+        // Online the server says when (partyStart); if it stays silent, go alone.
+        if (timer <= (waitingOnline ? -NET.requestTimeout : 0)) {
+          waitingOnline = false
+          go()
         }
       }
     },

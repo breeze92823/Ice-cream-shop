@@ -349,6 +349,7 @@ export function createPenguinCrew(deps) {
   }
 
   function wake(p) {
+    if (deps.coop.forward('wake', { i: crew.indexOf(p) })) return
     if (!p.poke()) return
     const [x, y, z] = p.markerTarget
     floatWorld(x, y - 3, z, 'Back to work!')
@@ -413,6 +414,7 @@ export function createPenguinCrew(deps) {
   }
 
   function buy(id) {
+    if (deps.coop.forward('crew', { id })) return
     if (!hired().length) {
       sfx.error()
       hud.toast('Hire a Penguin Helper first!', 'bad')
@@ -447,6 +449,22 @@ export function createPenguinCrew(deps) {
   let coffeeWas = false
   let drawT = 0
   return {
+    // Co-op (coop.js).
+    snapshot: () => ({ lv, coffee: Math.max(0, coffeeUntil - time), crew: crew.map((p) => p.snapshot()) }),
+    apply(s) {
+      Object.assign(lv, s.lv)
+      coffeeUntil = s.coffee > 0 ? time + s.coffee : 0
+      crew.forEach((p, i) => p.apply(s.crew[i]))
+    },
+    setRemote(on) {
+      for (const p of crew) p.setRemote(on)
+    },
+    remoteWake(i) {
+      if (crew[i]) wake(crew[i])
+    },
+    remoteBuy(id) {
+      if (['speed', 'carry', 'count', 'coffee'].includes(id)) buy(id)
+    },
     reset() {
       for (const p of crew) p.reset()
       lv.speed = lv.carry = lv.count = 0

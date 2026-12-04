@@ -1,12 +1,15 @@
-// The other players in the lobby: each is the game's character with their Bloxity look and a name
-// tag, eased toward the pose the server last relayed (net.js sends ours; backend presence.ts).
-// Diffed against the roster every frame, so joins and leaves need no events. Players away in a run
-// are hidden, and only the nearest NET.maxRemotes within NET.remoteRange are drawn.
+// The other players in the room: each is the game's character with their Boxity look, a name tag,
+// their emotes and chat bubbles, eased toward the pose the server last relayed (net.js sends ours;
+// backend presence.ts). In the lobby: everyone who is not away in a run, the nearest first. In a
+// run: only this player's team (the group from the same party pad). Diffed against the roster
+// every frame, so joins and leaves need no events.
 import { Group } from 'three'
 import { NET } from '../config.js'
 import { label } from '../propkit.js'
+import { attachChatBubble, skinUrlFor } from '../bloxity.js'
 import { buildDefaultCharacter, loadBaseCharacter } from '../avatar/character.js'
-import { applyProportions, attachEquippedAccessories } from '../avatar/loader.js'
+import { dressLook, undress } from '../avatar/dress.js'
+import { makeEmotes } from '../avatar/emotes.js'
 import { disposeAnimator, makeAnimator } from '../avatar/animator.js'
 import { mySessionId, roster } from './net.js'
 
@@ -16,36 +19,42 @@ class Remote {
     parent.add(this.group)
     this.avatar = null
     this.animator = null
+    this.emotes = null
+    this.emoteId = ''
     this.avatarJson = '' // what the current rig was built from
     this.generation = 0
     this.name = null
     this.tag = null
+    this.bid = ''
     this.placed = false
     this.setAvatar(buildDefaultCharacter())
     this.loadLook('')
   }
 
   setAvatar(next) {
-    if (this.avatar) this.group.remove(this.avatar)
+    if (this.avatar) {
+      this.group.remove(this.avatar)
+      undress(this.avatar)
+    }
     disposeAnimator(this.animator)
     this.avatar = next
     this.group.add(next)
+    this.emotes = makeEmotes(next) // before the animator touches the bind pose
     this.animator = makeAnimator(next)
+    this.emoteId = ''
   }
 
-  // A signed-in player's look arrives as JSON { equipped, proportions, skin }; '' = default.
+  // A player's look arrives as JSON { equipped, proportions, outfit }; '' = default. The skin
+  // texture is worked out here, so no URL from another player's browser is ever fetched.
   async loadLook(json) {
     this.avatarJson = json
     const mine = ++this.generation
     try {
       const look = json ? JSON.parse(json) : null
-      const group = await loadBaseCharacter()
+      let group = await loadBaseCharacter()
       if (mine !== this.generation) return
-      if (look) {
-        await attachEquippedAccessories(group, look.equipped, { skinTextureUrl: look.skin || undefined })
-        if (mine !== this.generation) return
-        applyProportions(group, look.proportions)
-      }
+      if (look) group = await dressLook(group, { equipped: look.equipped, proportions: look.proportions, outfit: look.outfit, skinUrl: skinUrlFor(look.equipped) })
+      if (mine !== this.generation) return undress(group)
       this.setAvatar(group)
     } catch (err) {
       console.warn('[remotePlayers] avatar load failed', err) // keep the current look
@@ -70,6 +79,7 @@ class Remote {
 
   update(p, dt) {
     this.setName(p.username)
+    this.bid = p.bid
     if (p.avatar !== this.avatarJson) this.loadLook(p.avatar)
     const g = this.group
     const far = Math.hypot(p.x - g.position.x, p.z - g.position.z) > NET.snapDistance
@@ -82,10 +92,13 @@ class Remote {
     const vy = this.placed && dt > 0 ? dy / dt : 0
     this.placed = true
     this.animator?.update(dt, { grounded: Math.abs(vy) < 1.5, speed: p.speed, verticalVelocity: vy, turn: 0 })
+    if (p.emote !== this.emoteId) this.emotes.play((this.emoteId = p.emote))
+    this.emotes.update(dt)
   }
 
   dispose() {
     this.generation++
+    undress(this.avatar)
     disposeAnimator(this.animator)
     this.dropTag()
     this.group.removeFromParent()
@@ -100,46 +113,52 @@ export function createRemotePlayers(scene) {
   const max = coarse ? NET.maxRemotesTouch : NET.maxRemotes
   let wanted = new Set()
   let pickIn = 0
+  let wasInRun = false
 
-  // The nearest players in range who are in the lobby.
-  function pick(players, from) {
+  // Who may be drawn: in the lobby the players there, in a run the team.
+  const shows = (p, inRun, team) => (inRun ? p.inRun && !!team && p.team === team : !p.inRun)
+
+  function pick(players, inRun, team, from) {
     const near = []
     players.forEach((p, id) => {
-      if (id === mySessionId() || p.inRun) return
+      if (id === mySessionId() || !shows(p, inRun, team)) return
       const d = Math.hypot(p.x - from.x, p.z - from.z)
-      if (d <= NET.remoteRange) near.push([d, id])
+      if (inRun || d <= NET.remoteRange) near.push([d, id])
     })
     near.sort((a, b) => a[0] - b[0])
     return new Set(near.slice(0, max).map((n) => n[1]))
   }
 
   return {
-    // `visible`: this player is in the lobby; `from`: their position.
-    update(dt, visible, from) {
-      root.visible = visible
-      const players = visible ? roster() : null
-      if (visible && !players) wanted = new Set()
-      if (players) {
-        pickIn -= dt
-        if (pickIn <= 0) {
-          pickIn = 0.5
-          wanted = pick(players, from)
-        }
+    // inRun: this player is in a run; from: their position.
+    update(dt, inRun, from) {
+      const players = roster()
+      const team = players?.get(mySessionId())?.team ?? ''
+      pickIn -= dt
+      if (!players) wanted = new Set()
+      else if (pickIn <= 0 || inRun !== wasInRun) {
+        pickIn = 0.5
+        wasInRun = inRun
+        wanted = pick(players, inRun, team, from)
       }
-      if (!visible) return
       for (const [id, r] of remotes) {
-        if (wanted.has(id) && players?.get(id) && !players.get(id).inRun) continue
+        const p = players?.get(id)
+        if (p && wanted.has(id) && shows(p, inRun, team)) continue
         r.dispose()
         remotes.delete(id)
       }
       if (!players) return
       for (const id of wanted) {
         const p = players.get(id)
-        if (!p || p.inRun) continue
+        if (!p || !shows(p, inRun, team)) continue
         let r = remotes.get(id)
         if (!r) remotes.set(id, (r = new Remote(root)))
         r.update(p, dt)
       }
+    },
+    // A chat message over the head of the player with this Boxity id, if they are drawn.
+    say(bid, message) {
+      for (const r of remotes.values()) if (r.bid && r.bid === bid) attachChatBubble(r.group, message)
     },
     count: () => remotes.size,
   }

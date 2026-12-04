@@ -506,7 +506,30 @@ export function createPenguinHelper(scene, { conveyor, takeIce, onDrop, playerPo
     }
   }
 
+  let remote = false // co-op guest: moved by the host's snapshots
   return {
+    snapshot: () => (state === 'hidden' ? null : [state, Math.round(pos.x * 100) / 100, Math.round(pos.z * 100) / 100, Math.round(heading * 100) / 100, carry, Math.floor(taps)]),
+    apply(s) {
+      if (!s) {
+        if (state !== 'hidden') this.reset()
+        return
+      }
+      const [next, x, z, h, k, n] = s
+      if (state === 'hidden') {
+        root.visible = true
+        root.scale.setScalar(1)
+      }
+      if (next !== state) stateT = 0
+      state = next
+      pos.set(x, 0, z)
+      heading = h
+      carry = k
+      taps = n
+    },
+    setRemote(on) {
+      if (remote && !on && state !== 'hidden' && state !== 'sleep') toPile() // taking over: start a fresh round
+      remote = on
+    },
     // Spawns the penguin on its pad (town coordinates).
     hire(x, z) {
       pos.set(x, 0, z)
@@ -573,9 +596,13 @@ export function createPenguinHelper(scene, { conveyor, takeIce, onDrop, playerPo
     update(dt, t, working) {
       time = t
       if (state === 'hidden') return
-      if (working && stats().naps && state !== 'sleep' && state !== 'wake' && state !== 'arrive') workT += dt
+      if (remote) {
+        stateT += dt
+        body.position.y = state === 'walk' ? Math.abs(Math.sin(t * 9 + index)) * 0.15 : 0
+      }
+      if (working && !remote && stats().naps && state !== 'sleep' && state !== 'wake' && state !== 'arrive') workT += dt
       shake = Math.max(0, shake - dt * 4)
-      if (working || state === 'sleep' || state === 'wake') step(dt)
+      if (!remote && (working || state === 'sleep' || state === 'wake')) step(dt)
       // Turn smoothly toward the heading.
       let dh = heading - root.rotation.y
       dh = Math.atan2(Math.sin(dh), Math.cos(dh))

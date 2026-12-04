@@ -167,6 +167,8 @@ export function createCustomers(scene, updates, { fx, sfx, getPlayer = null }) {
   let seenAnomaly = false
   let lastKind = ''
   const listeners = { angry: null }
+  let remote = false // co-op guest: the queue is the host's (apply)
+  let nextId = 0
 
   function spawn(force = null) {
     seed = (seed * 16807) % 2147483647
@@ -200,7 +202,7 @@ export function createCustomers(scene, updates, { fx, sfx, getPlayer = null }) {
     const max = tutorial ? RUN.shop.tutorialPatience : (RUN.shop.patience + RUN.shop.patiencePer * (n - 1)) * patienceMult
     // Subtle anomalies mostly order like anyone else; you have to watch them.
     const lines = !A || (A.subtle && (seed >> 11) % 3) ? ORDER_LINES(n) : A.lines
-    queue.push({ g, A, kind, tutorial, n, given: 0, per, patience: max, max, phase: 'walk', say: lines[(seed >> 7) % lines.length], grow: 1, bob: Math.random() * 6, stealT: 0 })
+    queue.push({ id: ++nextId, look: seed, g, A, kind, tutorial, n, given: 0, per, patience: max, max, phase: 'walk', say: lines[(seed >> 7) % lines.length], grow: 1, bob: Math.random() * 6, stealT: 0 })
   }
 
   // --- The steal: reach through the window, grab the cones, empty the till, run off laughing. ---
@@ -271,7 +273,7 @@ export function createCustomers(scene, updates, { fx, sfx, getPlayer = null }) {
   const pp = new Vector3()
   updates.push((dt, t) => {
     if (!active) return
-    if (queue.length < 2) {
+    if (!remote && queue.length < 2) {
       spawnIn -= dt
       if (spawnIn <= 0) {
         spawn()
@@ -323,7 +325,7 @@ export function createCustomers(scene, updates, { fx, sfx, getPlayer = null }) {
       }
       if (c.phase === 'wait' && i === 0) {
         c.patience -= dt
-        if (c.patience <= 0) {
+        if (c.patience <= 0 && !remote) {
           c.angry = true
           if (c.A) {
             startSteal(c, 0, BREAK_LINES) // it was never reported: it robs the till
@@ -387,8 +389,51 @@ export function createCustomers(scene, updates, { fx, sfx, getPlayer = null }) {
     lastKind = ''
     marker.visible = false
   }
+  // Co-op. A customer is rebuilt from its seed; positions then walk on their own.
+  function snapshot() {
+    return {
+      seed,
+      count: customers,
+      seen: seenAnomaly,
+      list: queue.map((c) => ({ id: c.id, look: c.look, kind: c.kind, tutorial: c.tutorial, n: c.n, given: c.given, per: c.per, patience: c.patience, max: c.max, phase: c.phase, say: c.say, angry: !!c.angry, loot: c.loot || 0, x: c.g.position.x, z: c.g.position.z })),
+    }
+  }
+  function build(d) {
+    const A = ANOMALIES[d.kind]
+    const g = A ? A.build(d.look % 9999) : normalCustomer(d.look % 9999)
+    g.position.set(d.x, PLAZA_TOP, d.z)
+    g.rotation.y = Math.PI
+    scene.add(g)
+    return { id: d.id, look: d.look, g, A, kind: d.kind, grow: 1, bob: Math.random() * 6, stealT: 0, phase: 'walk' }
+  }
+  function apply(s) {
+    seed = s.seed
+    customers = s.count
+    seenAnomaly = s.seen
+    const have = new Map(queue.map((c) => [c.id, c]))
+    const next = s.list.map((d) => {
+      const c = have.get(d.id) ?? build(d)
+      have.delete(d.id)
+      Object.assign(c, { tutorial: d.tutorial, n: d.n, given: d.given, per: d.per, patience: d.patience, max: d.max, angry: d.angry })
+      if (d.phase === 'steal' && c.phase !== 'steal' && !c.thief) startSteal(c, d.loot, STEAL_LINES)
+      else if (d.phase === 'leave' && c.phase !== 'leave') c.phase = 'leave'
+      if (c.phase !== 'steal') c.say = d.say
+      nextId = Math.max(nextId, d.id)
+      return c
+    })
+    for (const c of have.values()) {
+      scene.remove(c.g)
+      disposeRig(c.g)
+    }
+    queue.splice(0, queue.length, ...next)
+  }
   const api = {
     front,
+    snapshot,
+    apply,
+    setRemote(on) {
+      remote = on
+    },
     setActive(on) {
       active = on
       if (!on) bub.visible = pat.visible = order.visible = marker.visible = false

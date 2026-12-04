@@ -13,6 +13,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import {
   Color,
   FrontSide,
+  Matrix4,
   MeshStandardMaterial,
   NearestFilter,
   NearestMipmapLinearFilter,
@@ -20,6 +21,7 @@ import {
   TextureLoader,
 } from 'three'
 import { MATERIAL_PBR, PLAYER_DIMS, PROPORTIONS, RIG, RIG_HEIGHT, clamp } from '../config.js'
+import { characterMatrix } from '../bloxity.js'
 import { AVATAR_SLOTS, assetUrl, composedSkinUrl, describeItem, isEquipped, itemUrls, partUrl, skinUrl } from './cdn.js'
 
 const HAT_LIFT = 0.8
@@ -161,22 +163,54 @@ async function applyPart(root, slot, id) {
   target.geometry = geometry
 }
 
-async function applyItem(root, slot, id) {
-  const anchor = root.nodes[slot.attach]
-  if (!anchor) return
-  const item = await describeItem(id)
+// The inverse of each bone's rest transform in model space. Taken from player.glb before anything
+// animates it.
+function restInverses(root, names) {
+  const bones = names.map((n) => root.getObjectByName(n))
+  if (bones.some((b) => !b)) return null
+  root.updateMatrixWorld(true)
+  const toModel = new Matrix4().copy(root.matrixWorld).invert()
+  return bones.map((b) => new Matrix4().multiplyMatrices(toModel, b.matrixWorld).invert())
+}
+
+// Parents a loaded piece to a bone at a fixed local matrix.
+function pin(bone, piece, matrix) {
+  piece.matrixAutoUpdate = false
+  piece.matrix.copy(matrix)
+  bone.add(piece)
+}
+
+// Hand and shoe pairs and held items: authored in the body's rest pose, so each piece goes on its
+// leaf bone with that bone's rest inverse. A pair's right piece is the left one mirrored across x.
+// `rest` are player.glb's; `scales` fit them to a custom character.
+async function applyWorn(root, slot, id, rest = restInverses(root, slot.bones), scales = null) {
+  const bones = slot.bones.map((n) => root.getObjectByName(n))
+  if (!rest || bones.some((b) => !b)) return
+  const object = await loadItem(slot, id)
+  if (!object) return
+  bones.forEach((bone, i) => {
+    const matrix = scales ? scales[i].clone().multiply(rest[i]) : rest[i].clone()
+    if (i) matrix.multiply(new Matrix4().makeScale(-1, 1, 1))
+    pin(bone, i ? object.clone() : object, matrix)
+  })
+}
+
+// An accessory's mesh with its texture, or null.
+async function loadItem(slot, id) {
+  // A right-hand held item has its own file that the catalogue entry doesn't name.
+  const item = slot.ownFile ? null : await describeItem(id)
   const fallback = slot.type ? itemUrls(slot, id) : {}
   const urls = {
     mesh: assetUrl(item?.assetPaths?.mesh) || fallback.mesh,
     texture: assetUrl(item?.assetPaths?.texture) || fallback.texture,
   }
-  if (!urls.mesh) return
+  if (!urls.mesh) return null
   let object
   try {
     object = await objLoader.loadAsync(urls.mesh)
   } catch (err) {
     console.warn('[avatarLoader] accessory failed to load', urls.mesh, err)
-    return
+    return null
   }
   let texture = null
   try {
@@ -192,11 +226,58 @@ async function applyItem(root, slot, id) {
       texture ? { map: texture, ...MATERIAL_PBR.PLAYER } : { color: '#cccccc', ...MATERIAL_PBR.PLAYER },
     )
   })
+  return object
+}
+
+async function applyItem(root, slot, id) {
+  const anchor = root.nodes[slot.attach]
+  if (!anchor) return
+  const object = await loadItem(slot, id)
+  if (!object) return
   // Hats are authored for the portal rig, whose renderer parents them to the
   // head bone lifted 0.8 up; at the bone origin they sink into the head.
   if (slot.at) object.position.set(...slot.at)
   else if (slot.key === 'hatId') object.position.set(0, HAT_LIFT, 0)
   anchor.add(object)
+}
+
+// Where each item sits on player.glb in model space (height up from the feet), for fitting to a
+// custom character.
+const MODEL_Y = { hatId: 5.6, hairId: 5.6, maskId: 5.6, backId: 4.2, neckId: 4.8, chestId: 3.6, waistId: 2.4 }
+
+// rig.anchors[bone] scales a rest-pose piece to the character: a number or [x, y, z].
+function anchorScale(character, bone) {
+  const a = character.rig?.anchors?.[bone]
+  const [x, y, z] = Array.isArray(a) ? a : [a, a, a]
+  return new Matrix4().makeScale(Number(x) || 1, Number(y) || 1, Number(z) || 1)
+}
+
+// Wears the accessories on a custom character (docs.bloxity.io #custom-characters). A character
+// has no skin, face / shirt / pants, body parts or proportions. `base` is a fresh player.glb rig,
+// for the rest transforms the pieces were authored in.
+export async function attachToCharacter(root, character, equipped, base) {
+  const worn = AVATAR_SLOTS.filter((slot) => slot.kind !== 'part' && isEquipped(equipped[slot.key]))
+  // Rest transforms first, all at once: nothing has moved yet.
+  const rests = new Map(worn.filter((s) => s.bones).map((s) => [s, restInverses(base, s.bones)]))
+  await Promise.all(
+    worn.map(async (slot) => {
+      try {
+        const id = equipped[slot.key]
+        if (slot.bones) return await applyWorn(root, slot, id, rests.get(slot), slot.bones.map((b) => anchorScale(character, b)))
+        const bone = root.nodes[slot.attach]
+        const object = bone && (await loadItem(slot, id))
+        if (!object) return
+        const fit = characterMatrix(character, slot.attach)
+        const at = new Matrix4().makeTranslation(0, MODEL_Y[slot.key], 0)
+        if (fit) return pin(bone, object, new Matrix4().fromArray(fit).multiply(at))
+        // Older characters: the player.glb placement, scaled.
+        const local = new Matrix4().makeTranslation(...(slot.at ?? [0, slot.key === 'hatId' ? HAT_LIFT : 0, 0]))
+        pin(bone, object, anchorScale(character, slot.attach).multiply(local))
+      } catch (err) {
+        console.warn('[avatarLoader] item failed on the custom character', slot.key, err)
+      }
+    }),
+  )
 }
 
 // A hat can insist on a head ('-1' = the stock one) because it is modelled
@@ -227,7 +308,7 @@ export async function attachEquippedAccessories(root, equipped, { signal, skinTe
     // Slots load in parallel; each one swallows its own failure.
     await Promise.all(
       AVATAR_SLOTS.filter((slot) => isEquipped(equipped[slot.key])).map((slot) =>
-        slot.kind === 'part' ? applyPart(root, slot, equipped[slot.key]) : applyItem(root, slot, equipped[slot.key]),
+        slot.kind === 'part' ? applyPart(root, slot, equipped[slot.key]) : slot.bones ? applyWorn(root, slot, equipped[slot.key]) : applyItem(root, slot, equipped[slot.key]),
       ),
     )
   } catch (err) {

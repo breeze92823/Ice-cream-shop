@@ -449,6 +449,18 @@ export function buildConveyor(scene, updates, fx) {
     build() {
       setOwned(true, true)
     },
+    // Co-op: the cubes riding the belts and lying on the grate.
+    snapshot() {
+      return { owned, floor, items: items.map((it) => [it.stage, Math.round(it.u * 100) / 100, Math.round(it.spin * 100) / 100]) }
+    },
+    apply(s) {
+      if (s.owned && !owned) setOwned(true, true)
+      if (floor !== s.floor) setFloor((floor = s.floor))
+      falls.length = 0
+      pending.length = 0
+      items.length = 0
+      for (const [stage, u, spin] of s.items) items.push({ stage, u, spin, hop: 1, from: null })
+    },
     setHandoff(fn) {
       handoff = fn
     },

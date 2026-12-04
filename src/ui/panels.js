@@ -1,9 +1,10 @@
 // The lobby's menus, all priced in Cash (never premium currency):
 //   Shop, Daily rewards (HUD buttons), and the spot panels that open when you
 //   stand on a spot: an upgrade pad, the CLASSES counter, the spin wheel.
-import { ECONOMY, PHYSICS } from '../config.js'
+import { AD_SPIN, ECONOMY, PHYSICS } from '../config.js'
+import { adsAvailable, showRewarded } from '../bloxity.js'
 import { addItem, applyServer, changed, onChange, save, spend, upgradeLevel, upgradePrice } from '../save.js'
-import { buySpin, requestDaily, requestSpin, rewardNow, serverRewards } from '../net/net.js'
+import { buySpin, requestAdSpin, requestDaily, requestSpin, rewardNow, serverRewards } from '../net/net.js'
 import { sfx } from '../audio.js'
 import { cashHTML, fmt, h, icon, openWindow, tap } from './hud.js'
 
@@ -284,6 +285,26 @@ export function createPanels(hud, fx) {
     tap(spinBtn, () => doSpin(wheelState().free))
     row.append(spinBtn, buy)
     info.append(line, res, row)
+    // Watch an ad for a spin: only where Boxity can serve one.
+    const ad = h('button', 'cbtn chk btn-purple', `<span class="ol">WATCH AD: +${AD_SPIN.spins} SPIN</span>`)
+    Object.assign(ad.style, { height: '2.8em', width: '100%', marginTop: '0.5em' })
+    let watching = false
+    if (adsAvailable()) info.append(ad)
+    tap(ad, async () => {
+      if (spinning || watching) return
+      watching = true
+      ad.disabled = true
+      const r = await showRewarded(AD_SPIN.placement)
+      let ok = r.status === 'completed'
+      if (ok && serverRewards()) ok = (await requestAdSpin(r.rewardToken)).ok // the server checks the token
+      else if (ok) addItem('spins', AD_SPIN.spins)
+      watching = false
+      ad.disabled = false
+      if (ok) sfx.win()
+      else sfx.error()
+      hud.toast(ok ? `+${AD_SPIN.spins} spin!` : r.status === 'completed' ? 'Could not add the spin' : 'No reward this time, try again later', ok ? 'good' : 'bad')
+      if (w.el.isConnected) draw()
+    })
     const draw = () => {
       const st = wheelState()
       line.textContent = spinning ? 'Spinning...' : st.free ? 'Your free spin is ready!' : `Free spin in ${clock(st.left)}`

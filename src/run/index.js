@@ -18,6 +18,7 @@ import { player } from '../player.js'
 import { onKey } from '../input.js'
 import { sfx } from '../audio.js'
 import { addCash, addItem, changed, save, spend } from '../save.js'
+import * as bloxity from '../bloxity.js'
 import { closeWindow, h, icon, isTouch, openWindow, tap } from '../ui/hud.js'
 import { syncYawToPlayer } from '../camera.js'
 import { onModeChanged } from '../modes.js'
@@ -30,6 +31,7 @@ import { GEO, OX, OZ, mat } from './kit.js'
 import { createRunHud } from './hud.js'
 import { createPenguinCrew } from './penguinStation.js'
 import { createNight } from './night.js'
+import { createCoop } from './coop.js'
 
 const fmt = (n) => Math.round(n).toLocaleString('en-US')
 const LOT_TOP = 0.06
@@ -109,6 +111,116 @@ export function createRun(scene, { teleport, playerGroup, lobbyHud, camera, canv
   let penguin = null // the walking Penguin Helper crew + its upgrade station (built with the town)
   let shop = null // everything inside the Scoop Shop (shopRun.js; built with the town)
   let night = null // the night shift: incidents, monsters, health (night.js; built with the town)
+  let ex = null // a teammate's hands, while the host does their action (coop.js)
+
+  const coop = createCoop({
+    active: () => active && !ending,
+    ops: {
+      grab: () => grab(),
+      deliver: () => deliver(),
+      buyConveyor: () => buyConveyor(),
+      putOnBelt: () => putOnBelt(),
+      pad: ({ id }) => {
+        const p = town.freezer.pads.find((k) => k.id === id)
+        if (p) buyPad(p)
+      },
+      free: () => claimFree(),
+      spend: ({ n }) => {
+        if (!(n > 0) || UNLIMITED_MONEY) return
+        st.money = Math.max(0, st.money - n)
+        hud.setMoney(st.money, true)
+      },
+      heart: ({ i }) => takeHeart(hearts[i]),
+      shop: ({ op, args }) => shop.remoteOp(op, args),
+      wake: ({ i }) => penguin.remoteWake(i),
+      crew: ({ id }) => penguin.remoteBuy(id),
+      fix: ({ kind }) => night.remoteFix(kind),
+    },
+    hands: () => {
+      const p = player.renderPosition
+      return { carry: st.carry, ...shop.hands(), cap: capacity(), shopCap: shop.capacity(), blaster: blasterOn(), pos: [p.x, p.y, p.z] }
+    },
+    setHands: (inv) => {
+      st.carry = inv.carry
+      shop.setHands(inv)
+    },
+    asGuest: (inv, fn) => {
+      const mine = { carry: st.carry, grabAt: st.grabAt, hands: shop.hands() }
+      const n = (v) => Math.max(0, Math.min(99, Math.floor(v) || 0))
+      const pos = Array.isArray(inv.pos) ? { x: +inv.pos[0] || 0, y: +inv.pos[1] || 0, z: +inv.pos[2] || 0 } : null
+      ex = { cap: n(inv.cap), shopCap: n(inv.shopCap), blaster: !!inv.blaster, pos }
+      st.carry = n(inv.carry)
+      st.grabAt = 0
+      shop.setHands(inv)
+      try {
+        fn()
+        return { carry: st.carry, ...shop.hands() }
+      } finally {
+        st.carry = mine.carry
+        st.grabAt = mine.grabAt
+        shop.setHands(mine.hands)
+        ex = null
+      }
+    },
+    capture: (fn) => {
+      const notes = []
+      const say = hud.toast
+      hud.toast = (text, kind) => notes.push([text, kind])
+      try {
+        fn()
+      } finally {
+        hud.toast = say
+      }
+      return notes
+    },
+    note: (text, kind) => hud.toast(text, kind),
+    done: () => sfx.select(),
+    snapshot: () => ({
+      run: {
+        money: st.money,
+        earned: st.earned,
+        goalTime: st.goalTime,
+        delivered: st.delivered,
+        grabbed: st.grabbed,
+        stock: st.stock,
+        hands: st.hands,
+        helpers: st.helpers,
+        heartsFound: st.heartsFound,
+        minutes: st.minutes,
+        dusks: st.dusks,
+        won: st.won,
+        freeIn: st.freeAt - time,
+        hearts: hearts.map((h) => (h.m.visible ? 1 : 0)).join(''),
+      },
+      shop: shop.snapshot(),
+      crew: penguin.snapshot(),
+      night: night.snapshot(),
+    }),
+    apply: (s) => applyShared(s),
+  })
+
+  // A guest mirrors the host's shop.
+  function applyShared(s) {
+    const r = s.run
+    if (r.stock !== st.stock) town.freezer.setStock(r.stock, r.stock / RUN.stock)
+    if (r.hands !== st.hands) {
+      const after = RUN.hands[r.hands + 1]
+      town.freezer.pads.find((p) => p.id === 'hands')?.billboard.userData.set(after ? { price: money(after.price), done: false } : { price: 'MAX', done: true })
+    }
+    for (const p of town.freezer.pads) if (p.id !== 'hands' && r.helpers[p.id] && !st.helpers[p.id]) p.billboard.userData.set({ price: 'HIRED!', done: true })
+    if (r.won && !st.won) awardWin(r.goalTime)
+    const { freeIn, hearts: mask, won: _won, ...shared } = r
+    Object.assign(st, shared, { helpers: { ...r.helpers }, freeAt: time + freeIn })
+    hearts.forEach((h, i) => {
+      const on = mask[i] === '1'
+      if (!on && h.m.visible) h.back = time + RUN.heartRespawn
+      h.m.visible = on
+    })
+    hud.setMoney(st.money)
+    shop.apply(s.shop)
+    penguin.apply(s.crew)
+    night.apply(s.night)
+  }
 
   function buildPickups() {
     const hg = heartGeometry()
@@ -206,8 +318,8 @@ export function createRun(scene, { teleport, playerGroup, lobbyHud, camera, canv
   }
 
   const heartsNow = () => (save.items.hearts || 0) + st.heartsFound
-  const blasterOn = () => time < st.blasterUntil
-  const capacity = () => (shop ? shop.capacity() : RUN.hands[st.hands].cap) + (blasterOn() ? 2 : 0)
+  const blasterOn = () => (ex ? ex.blaster : time < st.blasterUntil)
+  const capacity = () => (ex ? ex.cap : (shop ? shop.capacity() : RUN.hands[st.hands].cap) + (blasterOn() ? 2 : 0))
   const cubeMoney = (n) => Math.round(n * RUN.cubeValue * (1 + heartsNow() * RUN.heartBonus))
   const local = () => [player.position.x - OX, player.position.z - OZ]
 
@@ -215,6 +327,7 @@ export function createRun(scene, { teleport, playerGroup, lobbyHud, camera, canv
   function grab() {
     if (time < st.grabAt) return
     st.grabAt = time + RUN.grabCooldown * shop.grabSlow()
+    if (coop.forward('grab')) return launchFlyer()
     if (st.stock <= 0) {
       sfx.error()
       hud.toast('The vault is empty!', 'bad')
@@ -237,7 +350,7 @@ export function createRun(scene, { teleport, playerGroup, lobbyHud, camera, canv
   }
 
   function deliver() {
-    if (st.carry <= 0) return
+    if (st.carry <= 0 || coop.forward('deliver')) return
     const gain = cubeMoney(st.carry)
     earn(gain)
     st.delivered += st.carry
@@ -249,14 +362,14 @@ export function createRun(scene, { teleport, playerGroup, lobbyHud, camera, canv
 
   // Ice Conveyor -------------------------------------------------------------------------------
   function buyConveyor() {
-    if (town.conveyor.owned || !pay(RUN.conveyor.price)) return
+    if (town.conveyor.owned || coop.forward('buyConveyor') || !pay(RUN.conveyor.price)) return
     town.conveyor.build()
     sfx.buy()
     hud.toast('Ice Conveyor built! Put your ice on the belt', 'good')
   }
   function putOnBelt() {
-    if (!town.conveyor.owned || st.carry <= 0) return
-    const p = player.renderPosition
+    if (!town.conveyor.owned || st.carry <= 0 || coop.forward('putOnBelt')) return
+    const p = ex?.pos ?? player.renderPosition
     town.conveyor.load(st.carry, p.x, p.y + 1.3, p.z)
     st.carry = 0
     sfx.whoosh()
@@ -274,12 +387,14 @@ export function createRun(scene, { teleport, playerGroup, lobbyHud, camera, canv
       hud.toast(`You need ${money(price - st.money)} more`, 'bad')
       return false
     }
+    coop.tell('spend', { n: price }) // a guest's purchase comes out of the team's money
     if (!UNLIMITED_MONEY) st.money -= price
     hud.setMoney(st.money, true)
     return true
   }
 
   function buyPad(p) {
+    if (coop.forward('pad', { id: p.id })) return
     if (p.id === 'hands') {
       const next = RUN.hands[st.hands + 1]
       if (!next || !pay(next.price)) return
@@ -346,6 +461,7 @@ export function createRun(scene, { teleport, playerGroup, lobbyHud, camera, canv
       return
     }
     st.freeAt = time + RUN.freeCooldown
+    if (coop.forward('free')) return
     earn(RUN.freeReward)
     sfx.coin(3)
     hud.toast(`Free ${money(RUN.freeReward)}!`, 'good')
@@ -357,6 +473,16 @@ export function createRun(scene, { teleport, playerGroup, lobbyHud, camera, canv
     shop.drop()
     sfx.close()
     hud.toast('Dropped your ice', 'info')
+  }
+
+  function takeHeart(ht) {
+    if (!ht?.m.visible) return
+    ht.m.visible = false
+    ht.back = time + RUN.heartRespawn
+    st.heartsFound++
+    sfx.padEnter()
+    floatWorld(ht.m.position.x, ht.m.position.y + 1, ht.m.position.z, '+1 heart', 'heart')
+    hud.toast(`Heart found! Ice sells for +${Math.round(heartsNow() * RUN.heartBonus * 100)}%`, 'good')
   }
 
   // What the player can do where they stand (the prompt), or null.
@@ -424,7 +550,7 @@ export function createRun(scene, { teleport, playerGroup, lobbyHud, camera, canv
     sfx.coin(2)
   }
   function penguinTake(n) {
-    if (ending || st.stock <= 0) return 0
+    if (ending || coop.guest || st.stock <= 0) return 0
     const k = Math.min(n, st.stock)
     st.stock -= k
     town.freezer.setStock(st.stock, st.stock / RUN.stock)
@@ -567,24 +693,27 @@ export function createRun(scene, { teleport, playerGroup, lobbyHud, camera, canv
   // 6 PM: the day's goal is judged (a chapter win, once) and the night shift begins.
   function dusk() {
     st.dusks++
-    if (!st.won && st.earned >= RUN.goalMoney) {
-      st.won = true
-      save.wins = (save.wins || 0) + 1
-      const id = runInfo?.chapter?.id ?? 1
-      save.chapterWins[id] = (save.chapterWins[id] || 0) + 1
-      // The lobby's FASTEST RUNS board: the quickest won run to the goal money.
-      if (st.goalTime && (!save.bestRun || st.goalTime < save.bestRun)) save.bestRun = st.goalTime
-      changed('wins')
-      sfx.win()
-      hud.toast(`GOAL REACHED! +${fmt(RUN.winBonus)} Cash win bonus`, 'good')
-    }
+    if (!st.won && st.earned >= RUN.goalMoney) awardWin(st.goalTime)
     night.dusk()
+  }
+
+  function awardWin(goalTime) {
+    st.won = true
+    save.wins = (save.wins || 0) + 1
+    const id = runInfo?.chapter?.id ?? 1
+    save.chapterWins[id] = (save.chapterWins[id] || 0) + 1
+    // The lobby's FASTEST RUNS board: the quickest won run to the goal money.
+    if (goalTime && (!save.bestRun || goalTime < save.bestRun)) save.bestRun = goalTime
+    changed('wins')
+    sfx.win()
+    hud.toast(`GOAL REACHED! +${fmt(RUN.winBonus)} Cash win bonus`, 'good')
   }
 
   // The shift ends: LEAVE ('leave') or caught by a monster ('dead'). SHIFT OVER screen with the
   // Cash reward; COLLECT x2 costs run money (never premium currency).
   function finish(reason) {
     if (ending) return
+    coop.leave()
     ending = true
     st.carry = 0
     closeWindow()
@@ -597,6 +726,8 @@ export function createRun(scene, { teleport, playerGroup, lobbyHud, camera, canv
     const price = Math.ceil(Math.max(1, reward) * N.collectX2)
     const secs = Math.floor(time)
     sfx.shiftOver()
+    // Caught: Boxity's death screen runs its countdown, and collecting waits for it.
+    const death = reason === 'dead' ? bloxity.deathScreen() : null
     night.hud.shiftOver(
       {
         time: `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`,
@@ -616,6 +747,7 @@ export function createRun(scene, { teleport, playerGroup, lobbyHud, camera, canv
           hud.toast(reward > 0 ? `You need ${money(price - st.money)} more run money` : 'Nothing to double', 'bad')
           return false
         }
+        if (death && !death.respawn()) return false
         if (double && !UNLIMITED_MONEY) st.money -= price
         const cash = double ? reward * 2 : reward
         if (cash > 0) addCash(cash)
@@ -629,6 +761,8 @@ export function createRun(scene, { teleport, playerGroup, lobbyHud, camera, canv
 
   function endRun() {
     if (!active) return
+    bloxity.hideDeathScreen()
+    coop.leave()
     active = false
     night.end()
     shop.setActive(false)
@@ -662,6 +796,10 @@ export function createRun(scene, { teleport, playerGroup, lobbyHud, camera, canv
     get active() {
       return active
     },
+    // The SHIFT OVER screen is up.
+    get over() {
+      return active && ending
+    },
     // The run's live state (dev tools / tests: __game.run.state).
     get state() {
       return st
@@ -670,7 +808,14 @@ export function createRun(scene, { teleport, playerGroup, lobbyHud, camera, canv
     get night() {
       return night
     },
+    // The Scoop Shop (dev: __game.run.shop.debug.scoop() fills the tray and starts scooping).
+    get shop() {
+      return shop
+    },
     dusk: () => (st.minutes = RUN.clockEnd), // dev: jump the clock to 6 PM
+    get coop() {
+      return coop
+    },
     respawn,
     // Called by the lobby when a party starts. Resolves (true) once the player is back.
     start(info, control) {
@@ -687,6 +832,7 @@ export function createRun(scene, { teleport, playerGroup, lobbyHud, camera, canv
           getMoney: () => st.money,
           hud,
           floatWorld,
+          coop,
         })
         shop = createShopRun({
           scene,
@@ -715,6 +861,8 @@ export function createRun(scene, { teleport, playerGroup, lobbyHud, camera, canv
             },
             heartsMult: () => 1 + heartsNow() * RUN.heartBonus,
             time: () => time,
+            ex: () => ex,
+            coop: () => coop,
             minutes: () => st.minutes,
             ending: () => ending,
             hands: () => st.hands,
@@ -734,6 +882,7 @@ export function createRun(scene, { teleport, playerGroup, lobbyHud, camera, canv
             },
             time: () => time,
           },
+          coop,
           setPower: (on) => shop.setPower(on),
           onDeath: () => finish('dead'),
         })
@@ -744,6 +893,7 @@ export function createRun(scene, { teleport, playerGroup, lobbyHud, camera, canv
       ctl = control
       ending = false
       time = 0
+      coop.reset()
       reset()
       respawn()
       lobbyHud.root.style.display = 'none'
@@ -760,6 +910,12 @@ export function createRun(scene, { teleport, playerGroup, lobbyHud, camera, canv
     update(dt) {
       if (!active) return
       time += dt
+      // A guest's town is a mirror: nothing in it decides on its own.
+      const mirror = coop.guest
+      shop.setRemote(mirror)
+      penguin.setRemote(mirror)
+      night.setRemote(mirror)
+      coop.update(dt, ending)
       town.update(dt, time)
       hud.update(dt)
       const [lx, lz] = local()
@@ -768,7 +924,7 @@ export function createRun(scene, { teleport, playerGroup, lobbyHud, camera, canv
       // Clock: the shift ends at closing time.
       // Clock: 6 PM -> the night shift; 6 AM -> a night survived. The night and the early
       // morning run faster than the day.
-      if (!ending) {
+      if (!ending && !mirror) {
         const fast = night.isNight || st.minutes < RUN.clockStart
         st.minutes += dt * (fast ? RUN.night.minutesPerSecond : RUN.minutesPerSecond)
         if (st.minutes >= 1440) st.minutes -= 1440
@@ -793,7 +949,7 @@ export function createRun(scene, { teleport, playerGroup, lobbyHud, camera, canv
             if (f) f.rotation.x = Math.sin(time * 6 + (name === 'flipL' ? 0 : Math.PI)) * 0.6
           }
         })
-        if (id === 'penguin') continue
+        if (id === 'penguin' || mirror) continue
         const spec = RUN.helpers[id]
         st.helperT[id] += dt
         if (st.helperT[id] >= spec.every && st.stock > 0 && !ending) {
@@ -818,12 +974,8 @@ export function createRun(scene, { teleport, playerGroup, lobbyHud, camera, canv
         ht.m.rotation.y = time * 2
         ht.m.position.y = ht.y + Math.sin(time * 2.5 + ht.x) * 0.25
         if (Math.hypot(ht.x - lx, ht.z - lz) < 2.2 && player.position.y < ht.y + 2) {
-          ht.m.visible = false
-          ht.back = time + RUN.heartRespawn
-          st.heartsFound++
-          sfx.padEnter()
-          floatWorld(ht.m.position.x, ht.m.position.y + 1, ht.m.position.z, '+1 heart', 'heart')
-          hud.toast(`Heart found! Ice sells for +${Math.round(heartsNow() * RUN.heartBonus * 100)}%`, 'good')
+          coop.tell('heart', { i: hearts.indexOf(ht) })
+          takeHeart(ht)
         }
       }
       starter.spin.rotation.y = time * 1.2

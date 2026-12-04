@@ -9,9 +9,20 @@ export const DEV_MODE = import.meta.env.VITE_DEV_MODE === 'true'
 // A fixed game server (../Ice-cream-shop-backend), e.g. http://localhost:2567. Empty in built
 // games: they reach it through the Bloxity matchmaker.
 export const SERVER_URL = (import.meta.env.VITE_SERVER_URL || '').replace(/\/$/, '')
+// The rewarded ad on the wheel panel: one extra spin per ad (backend AD_SPIN_PLACEMENT).
+export const AD_SPIN = { placement: 'wheel-spin', spins: 1 }
+// Platform leaderboards (the trophy button; the server submits the scores, backend BOARDS).
+export const BOARDS = [
+  { id: 'wins', label: 'Rounds Won', order: 'desc', mode: 'best', format: 'number' },
+  { id: 'fastest', label: 'Fastest Run', order: 'asc', mode: 'best', format: 'time' },
+]
+// The screens reported for Boxity's banners ({} = Boxity's own layout; none during gameplay).
+export const SCREENS = { lobby: {}, panel: {}, results: {}, gameplay: {} }
 // The link to it (net/). Seconds unless noted.
 export const NET = {
   saveDelay: 1.5, // after a change, before the save is sent
+  coopRate: 6, // host snapshots of the shared shop per s (run/coop.js)
+  coopTimeout: 3, // s a guest waits for the host to answer an action
   requestTimeout: 6, // spin / daily / LIMITED answers
   retry: 3, // first reconnect wait, doubling up to retryMax
   retryMax: 60,
@@ -196,6 +207,8 @@ export const SETTINGS = {
   graphics_quality: { def: DEFAULT_GRAPHICS, type: 'enum', values: ['Low', 'Medium', 'High', 'Ultra'] },
   camera_sensitivity: { def: '1', type: 'number', min: 0.1, max: 5 },
   show_fps: { def: 'false', type: 'bool' },
+  master_volume: { def: '100', type: 'number', min: 0, max: 100 },
+  music_volume: { def: '80', type: 'number', min: 0, max: 100 },
   fullscreen: { def: 'false', type: 'bool' },
 }
 
