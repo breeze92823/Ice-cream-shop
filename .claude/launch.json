@@ -22,6 +22,15 @@
         "set VITE_DEV_MODE=true&& npx vite --port 5231 --strictPort --mode development"
       ],
       "port": 5231
+    },
+    {
+      "name": "town",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": [
+        "/c",
+        "set VITE_DEV_MODE=true&& npx vite --port 5233 --strictPort --mode development"
+      ],
+      "port": 5233
     }
   ]
 }

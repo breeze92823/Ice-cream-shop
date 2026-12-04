@@ -1,11 +1,33 @@
 // Every tunable constant lives here; the rest of src/ holds no theme values.
 
 // --- Identity -------------------------------------------------------------
-export const GAME_SLUG = 'bowling-roll' // slug registered on bloxity.io
+export const GAME_SLUG = 'ice-cream-shop' // slug registered on bloxity.io
 export const GAME_TITLE = 'Ice Cream Run'
 
 // Forces the Bloxity SDK and avatar CDN to be treated as unavailable (see .env.example).
 export const DEV_MODE = import.meta.env.VITE_DEV_MODE === 'true'
+// A fixed game server (../Ice-cream-shop-backend), e.g. http://localhost:2567. Empty in built
+// games: they reach it through the Bloxity matchmaker.
+export const SERVER_URL = (import.meta.env.VITE_SERVER_URL || '').replace(/\/$/, '')
+// The link to it (net/). Seconds unless noted.
+export const NET = {
+  saveDelay: 1.5, // after a change, before the save is sent
+  requestTimeout: 6, // spin / daily / LIMITED answers
+  retry: 3, // first reconnect wait, doubling up to retryMax
+  retryMax: 60,
+  poseHz: 10, // own pose messages per s
+  avatarMax: 3000, // chars of avatar JSON (backend AVATAR_MAX_LEN)
+  maxRemotes: 12, // other players drawn, the nearest first
+  maxRemotesTouch: 6,
+  remoteRange: 80, // m
+  smoothing: 12, // 1/s easing toward a remote's last pose
+  snapDistance: 8, // m: a bigger jump is a teleport, not a walk
+}
+
+// Local testing: lobby Cash and run money never run out. Only on the Vite dev server;
+// always false in a build. Set to false to test the real economy.
+export const UNLIMITED_MONEY = import.meta.env.DEV
+export const UNLIMITED_AMOUNT = 999_999_999
 
 // --- World (metres: +X east, +Z south, +Y up) -------------------------------
 export const GROUND_Y = 0
@@ -373,3 +395,170 @@ export const ECONOMY = {
 
 // --- Audio (audio.js) ----------------------------------------------------------------
 export const AUDIO = { sfx: 0.7, music: 0.32, ambience: 0.22, storageKey: 'icecream-run-audio' }
+
+// --- The run: Vault Freezer town (run/*.js) ---------------------------------------------
+// A party that starts in the lobby spawns here. The town is built far east of the lobby
+// (origin below) in the same scene and physics world, so nothing of the lobby is in view.
+// Layout values are in metres relative to that origin (+X east toward the beach, -Z north
+// toward the Vault Freezer). Run money ($) is separate from the lobby's Cash: it starts at
+// `startMoney` each run and part of what you earn is paid out as Cash when the shop closes.
+// Everything is bought with money/Cash, never premium currency (project rule).
+export const RUN = {
+  origin: { x: 3000, z: 0 },
+  spawn: { x: 0, y: 0.4, z: 2 },
+  spawnFacing: Math.PI, // facing the freezer door
+  startMoney: 50,
+  stock: 2500, // ice cubes in the vault at the start of a run
+  cubeValue: 5, // $ per cube delivered at the Ice Drop
+  heartBonus: 0.05, // +5% delivery money per heart you carry
+  grabCooldown: 0.22, // s between grabs
+  grabRange: 10.5, // m from the pile centre you can grab
+  // In-game clock: the shop opens at 9:50 AM and closes at 6:00 PM.
+  clockStart: 9 * 60 + 50,
+  clockEnd: 18 * 60,
+  minutesPerSecond: 1.4, // ~5.8 real minutes per run
+  goal: 120, // cubes delivered before closing (yours + your helpers') = a win
+  goalMoney: 2000, // $ earned before closing = a win (ice, cones, bounties, helpers)
+  cashRate: 0.5, // lobby Cash paid out per $ earned
+  winBonus: 250, // extra Cash for reaching the goal
+  freeReward: 25, // $ from the FREE button
+  freeCooldown: 60, // s
+  // Carry capacity upgrades (Bigger Hands pad): capacity per level and the price of the next.
+  hands: [
+    { cap: 2 },
+    { cap: 3, price: 40 },
+    { cap: 4, price: 100 },
+    { cap: 6, price: 220 },
+    { cap: 8, price: 450 },
+  ],
+  // Helpers deliver ice on their own. The polar bear: `cubes` every `every` s while hired.
+  // The penguin walks: it carries `cubes` from the pile to the Ice Conveyor (or the ICE DROP
+  // before the belt is built) at `speed` m/s, naps after napAfter [min, max] s of work and
+  // needs `wakeTaps` E presses / taps to wake up.
+  helpers: {
+    penguin: { name: 'Penguin Helper', price: 150, cubes: 3, speed: 3.6, napAfter: [40, 65], wakeTaps: 5 },
+    bear: { name: 'Polar Bear', price: 700, cubes: 3, every: 4 },
+  },
+  // Penguin upgrade station (outside, by the Vault Freezer), bought with run money and kept
+  // for the run. Each list is the value per level; prices[i] buys level i + 1.
+  // Coffee (the reference sells it for premium currency; here it is run money, like
+  // everything else): every penguin works `speed`x faster and never naps for `duration` s.
+  penguinUpgrades: {
+    pos: { x: -20.5, z: -5.5 }, // upgrade pad (town coordinates)
+    speed: { values: [1, 1.2, 1.4, 1.6, 1.8, 2.0, 2.2], prices: [300, 450, 650, 900, 1250, 1700] },
+    carry: { values: [3, 4, 5, 6, 7, 8, 9], prices: [500, 750, 1050, 1450, 1950, 2600] },
+    count: { values: [1, 2, 3, 4, 5, 6], prices: [1200, 1800, 2600, 3600, 5000] },
+    coffee: { price: 450, speed: 1.5, duration: 120 },
+  },
+  // Ice Blaster (hotbar slot 2): `duration` s of double grabs and +2 carry. Free with the
+  // lobby's Water Blaster / Starter Pack item, otherwise `price` run money per use.
+  blaster: { duration: 60, price: 30, cooldown: 20 },
+  // Ice Conveyor (bought with run money at its pad by the freezer): carries the ice you put
+  // on it into the shop, where it tumbles onto a floor grate (or into the Auto-Blender).
+  // speed m/s, spacing m between cubes.
+  conveyor: { price: 300, speed: 3.4, spacing: 0.85 },
+  // Inside the shop. Everything is bought with run money ($), never premium currency.
+  //   blend: manual blender time (s) for a batch = blendBase + blendPer * (cubes - 1), by Blend
+  //   Speed level; bowl holds bowlMax cubes. One cube -> one tub of ice cream -> one cone.
+  //   scoopsPerCone: drags per cone at the scoop station; trayMax tubs in its tray.
+  //   cone: base price of one cone at the window (x flavour, x stars, x Cash Boost, x hearts).
+  shop: {
+    blendTimes: [4.5, 3.8, 3.2, 2.7, 2.3, 2.0],
+    blendPer: 0.35,
+    bowlMax: 10,
+    scoopsPerCone: 3,
+    trayMax: 6,
+    coneValue: 72,
+    coneJitter: 10,
+    patience: 220, // s a customer waits for a one-cone order (+60 per extra cone)
+    patiencePer: 60,
+    customerGap: [3, 7], // s before the next customer steps up
+    rating: { start: 300, serve: 20, fast: 10, leave: 40, max: 500, mult: [0.6, 0.8, 0.9, 1, 1.25, 1.5] },
+    anomalyChance: 0.18, // per new customer, after the first three
+    firstAnomalyBy: 6, // the first anomaly (The Shadow, pointed out by the HUD) comes by this customer
+    tutorialPatience: 90, // s the first anomaly waits (its HUD alert counts this down)
+    // $ for reporting each anomaly (anomalies.js); the subtle ones pay more.
+    bounties: { shadow: 200, drifter: 225, giant: 250, smiler: 275, turner: 275, stretcher: 260, glitch: 300, watcher: 250 },
+    falseAlarm: 50, // $ lost for reporting a normal customer
+    anomalyBreakIn: 150, // $ an anomaly steals from the till when it is served or runs out of patience
+    shutterTime: 6, // s the shutters stay down
+    // Kitchen upgrades (this run): price per next level.
+    kitchen: {
+      blendSpeed: { name: 'Blend Speed', prices: [150, 300, 500, 800, 1200] },
+      multiScoop: { name: 'Multi Scoop', prices: [100, 400, 1000] }, // x1 -> x2 -> x3 scoops per drag
+      cashBoost: { name: 'Cash Boost', prices: [1000, 2500], mult: [1, 1.1, 1.25] },
+    },
+  },
+  // The production line (line.js), bought in order at pads by the belt inside the shop.
+  line: {
+    blenderPrice: 600,
+    scooperPrice: 1500,
+    flavorPrice: 3500,
+    flavorPrices: { strawberry: 800, chocolate: 2000, mint: 5000 },
+    autoBlendTimes: [3.0, 2.6, 2.2, 1.9, 1.6, 1.4], // s per cube, by Blend Speed level
+    autoScoopTimes: [4.0, 2.6, 1.8], // s per cone, by Multi Scoop level
+    flavorTime: 1.2,
+    blenderQueue: 6,
+    trayMax: 12,
+    tableMax: 12,
+  },
+  // Carry tools (Tools tab of the in-shop board): KEPT between runs (save.tools), bought
+  // with run money. levels[i] = carry at level i, prices[i] = price of level i (the first
+  // is the purchase). `limited` = worldwide stock kept by the game server (net/limited.js).
+  tools: {
+    bucket: { name: 'Bucket', levels: [3, 4, 5, 6], prices: [0, 120, 300, 600] },
+    vacuum: { name: 'Vacuum', levels: [8, 10, 12, 14, 16, 18, 20], prices: [1000, 600, 800, 1000, 1300, 1600, 2000], reach: 3 },
+    golden: { name: 'Golden Vacuum', levels: [20, 24, 28, 32], prices: [6000, 1500, 2000, 2500], reach: 5 },
+    diamond: { name: 'Diamond Vacuum', levels: [50], prices: [9000], reach: 7, limited: { id: 'diamond-vacuum', total: 500 } },
+  },
+  // Perks (this run): a pick of three at opening and again at 12:00 and 15:00, one free
+  // reroll each time; the fourth card is a cursed trade-off.
+  perks: {
+    at: [9 * 60 + 50, 12 * 60, 15 * 60],
+    list: {
+      bigTips: { name: 'Big Tips', text: 'Earn 10% more cash', icon: 'cash', max: 3 },
+      longArms: { name: 'Long Arms', text: '+2 grab reach', icon: 'magnet', max: 3 },
+      walkFaster: { name: 'Walk Faster', text: 'Walk 10% faster', icon: 'run', max: 3 },
+      quickBlend: { name: 'Quick Blend', text: 'Blend 15% faster', icon: 'bolt', max: 3 },
+      patientFolk: { name: 'Patient Folk', text: 'Customers wait 20% longer', icon: 'clock', max: 3 },
+    },
+    cursed: { bigClumsy: { name: 'Big but Clumsy', text: 'Carry 6 more', bad: 'Grab 40% slower', icon: 'bag' } },
+  },
+  // Night shift (run/night.js). At 6 PM the shop keeps going into the night: the sky goes
+  // dark and incidents happen. You are only safe inside the shop. A monster that gets you
+  // to 0 health ends the shift (back to the lobby with the rewards). At 6 AM the night is
+  // survived (+nightBonus Cash at the end) and a new day starts.
+  //   minutesPerSecond: the night clock runs faster than the day.
+  //   gap: s between incidents [min, max]; first: s after dusk for the first (a power cut).
+  //   dangerChance: chance an incident is a monster (only while you are outside).
+  //   power / lights: run money for fixing the power box / taping the lot cable.
+  //   stalker: chases you (speed m/s, hit damage, s between hits, s it hunts at most).
+  //   watcher: drains health while you look at it (dps), creeps closer while you don't
+  //     (every `step` s, `close` of the distance), hits for `hit` if it reaches you.
+  //   collectX2: the SHIFT OVER "COLLECT x2" costs this many run $ per Cash of reward
+  //     (the reference sells it for premium currency; here it is run money).
+  night: {
+    minutesPerSecond: 2.0,
+    nightEnd: 6 * 60, // 6:00 AM (minutes after midnight)
+    first: 9,
+    gap: [26, 45],
+    dangerChance: 0.5,
+    outsideDanger: { after: 4, chance: 0.4, cooldown: 30 }, // a monster may come for you once you step out
+    health: 100,
+    regen: 14, // hp/s inside the shop
+    power: { reward: 50 },
+    lights: { reward: 40 },
+    stalker: { speed: 9.2, hit: 34, hitEvery: 1.1, life: 40, spawn: [30, 42] },
+    watcher: { dps: 24, step: 2.2, close: 0.32, hit: 45, life: 38, spawn: [26, 36], cone: 0.9 },
+    nightBonus: 150, // lobby Cash per night survived
+    collectX2: 1.5,
+    autoCollect: 25, // s before the SHIFT OVER screen collects by itself
+  },
+  heartRespawn: 120, // s before a collected heart pickup comes back (hearts found in a run last that run)
+  starterPos: { x: 2, z: 38.5 }, // Starter Pack stand in the car park (bought with lobby Cash)
+  hearts: [
+    { x: -20, z: 38.5 },
+    { x: 78, z: 14 },
+    { x: -100, z: -29 },
+  ],
+}

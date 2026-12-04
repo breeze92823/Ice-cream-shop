@@ -16,6 +16,18 @@ export const inputState = {
 // and a mouse zoom at the same rate.
 const NOTCH_PER_DELTA = [1 / 100, 1 / 3, 1]
 
+// While set (the run's scoop mode), the pointer belongs to the game UI: no pointer lock,
+// no camera look and no walking.
+export const inputBlock = { on: false }
+export function setInputBlocked(on) {
+  inputBlock.on = on
+  if (on) {
+    orbiting = false
+    if (isLocked()) document.exitPointerLock?.()
+  }
+  recomputeMove()
+}
+
 const held = new Set()
 const keyActions = new Map() // code -> fn, for one-shot keys (mode toggle, day/night...)
 let orbiting = false // right-drag fallback where pointer lock is refused
@@ -25,7 +37,7 @@ const touch = { x: 0, z: 0, sprint: false }
 export const isLocked = () => !!canvas && document.pointerLockElement === canvas
 // Pointer lock can reject (sandboxed frame, post-Escape cooldown); that is not a fault.
 export function requestLock() {
-  if (!canvas || isLocked()) return
+  if (!canvas || isLocked() || inputBlock.on) return
   const r = canvas.requestPointerLock?.()
   if (r instanceof Promise) r.catch(() => {})
 }
@@ -42,8 +54,8 @@ function recomputeMove() {
   if (held.has('KeyS') || held.has('ArrowDown')) z -= 1
   if (held.has('KeyD') || held.has('ArrowRight')) x += 1
   if (held.has('KeyA') || held.has('ArrowLeft')) x -= 1
-  inputState.move.x = Math.max(-1, Math.min(1, x + touch.x))
-  inputState.move.z = Math.max(-1, Math.min(1, z + touch.z))
+  inputState.move.x = inputBlock.on ? 0 : Math.max(-1, Math.min(1, x + touch.x))
+  inputState.move.z = inputBlock.on ? 0 : Math.max(-1, Math.min(1, z + touch.z))
   inputState.sprint = held.has('ShiftLeft') || held.has('ShiftRight') || touch.sprint
 }
 
@@ -83,6 +95,7 @@ export function install(showMenu, canvasEl) {
   })
   window.addEventListener('pointerdown', (e) => {
     const onWorld = e.target === canvas
+    if (inputBlock.on) return
     if (e.button === 2 && !isLocked()) orbiting = true
     if (e.button === 0 && onWorld && e.pointerType === 'mouse') {
       // A click on the world takes the cursor (Esc gives it back; never on touch: there is no
@@ -96,7 +109,7 @@ export function install(showMenu, canvasEl) {
     if (e.button === 0 || e.button === 2) orbiting = false
   })
   window.addEventListener('pointermove', (e) => {
-    if (!orbiting && !isLocked()) return
+    if ((!orbiting && !isLocked()) || inputBlock.on) return
     inputState.look.dx += e.movementX || 0
     inputState.look.dy += e.movementY || 0
   })

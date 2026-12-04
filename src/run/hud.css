@@ -1,0 +1,936 @@
+/* Run HUD (run/hud.js). Builds on the lobby's .hud base (font, scale via --ui, .ol, .chk,
+   .cbtn, button colours). Everything is in em so it scales from phones to 4K; tap targets
+   stay >= 44px; safe areas respected; the Boxity toolbar (top-left) is left free. */
+.run-hud {
+  --dark: rgba(22, 26, 44, 0.86);
+}
+.run-hud .key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.7em;
+  height: 1.7em;
+  padding: 0 0.35em;
+  border-radius: 0.45em;
+  background: #fff;
+  color: #1b1f3a;
+  font-size: 0.9em;
+  box-shadow: 0 0.14em 0 #9aa3b8;
+}
+.touch-ui .run-hud .key {
+  display: none; /* no keyboard: the button itself is the control */
+}
+
+/* --- Top centre: quest card + FREE ------------------------------------------------------- */
+.rtop {
+  position: absolute;
+  left: 50%;
+  top: calc(var(--safe-t) + 0.7em);
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.5em;
+}
+.run-hud.narrow .rtop {
+  top: calc(var(--toolbar-h) + 0.5em);
+}
+.rq {
+  display: flex;
+  align-items: center;
+  gap: 0.7em;
+  min-width: 18em;
+  max-width: min(26em, 92vw);
+  padding: 0.45em 1.1em 0.45em 0.5em;
+  border-radius: 0.8em;
+  border: 0.18em solid #11142a;
+  background: var(--dark);
+  background-image: conic-gradient(rgba(255, 255, 255, 0.05) 25%, transparent 0 50%, rgba(255, 255, 255, 0.05) 0 75%, transparent 0);
+  background-size: 1.2em 1.2em;
+}
+.rq.bump {
+  animation: pop 0.35s;
+}
+.rq-ico {
+  flex: none;
+  width: 3.2em;
+  height: 3.2em;
+  border-radius: 50%;
+  background: radial-gradient(circle at 40% 35%, #8fd8ff, #2f7fe8);
+  border: 0.16em solid #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.rq-ico img {
+  width: 80%;
+}
+.rq-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35em;
+  min-width: 0;
+}
+.rq-txt {
+  font-size: 1.15em;
+  line-height: 1.15;
+}
+.rq-dots {
+  display: flex;
+  gap: 0.4em;
+}
+.rq-dots i {
+  display: block;
+  width: 1.5em;
+  height: 0.6em;
+  border-radius: 0.3em;
+  background: #3a4060;
+}
+.rq-dots i.q-done {
+  background: #ffb321;
+}
+.rq-dots i.q-now {
+  background: #ffe9b8;
+  animation: blink 1s infinite alternate;
+}
+.rfree {
+  display: flex;
+  align-items: center;
+  gap: 0.6em;
+  min-height: 44px;
+  padding: 0.35em 0.5em 0.35em 1em;
+  border-radius: 1.6em;
+  border: 0.18em solid var(--rim, #136b16);
+  font-size: 1.15em;
+}
+.rfree .lbl {
+  min-width: 3.2em;
+  text-align: center;
+}
+
+/* --- Top right: hearts, clock, leave -------------------------------------------------------- */
+.rright {
+  position: absolute;
+  right: calc(var(--safe-r) + 0.8em);
+  top: calc(var(--safe-t) + 0.7em);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.5em;
+}
+.rrow {
+  display: flex;
+  gap: 0.5em;
+  align-items: stretch;
+}
+.rhearts {
+  position: relative;
+  width: 3.8em;
+  height: 3.8em;
+  border-radius: 0.7em;
+  background: var(--dark);
+  border: 0.16em solid #11142a;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.rhearts img {
+  width: 2.6em;
+}
+.rhearts .n {
+  position: absolute;
+  right: 0.25em;
+  bottom: 0.05em;
+  font-size: 1em;
+}
+.rhearts.empty img {
+  filter: saturate(0.6);
+}
+.rclock {
+  display: flex;
+  align-items: center;
+  gap: 0.4em;
+  padding: 0 1em 0 0.4em;
+  border-radius: 2em;
+  border: 0.18em solid #123f8a;
+  background: linear-gradient(#7fd0ff, #2f7fe8);
+  font-size: 1.35em;
+}
+.rclock img {
+  width: 2.2em;
+}
+.rclock .t {
+  min-width: 4.6em;
+  text-align: center;
+}
+.rleave {
+  min-height: 44px;
+  padding: 0.3em 1em;
+  border-radius: 0.8em;
+  border: 0.16em solid var(--rim);
+  font-size: 0.95em;
+}
+
+/* The first anomaly's alert (under hearts + clock). */
+.ranom {
+  display: none;
+  align-items: center;
+  gap: 0.6em;
+  width: min(19em, 60vw);
+  padding: 0.4em 0.8em 0.5em 0.45em;
+  border-radius: 0.8em;
+  border: 0.2em solid #8a0f14;
+  background: linear-gradient(#ff6a6a, #e3262e 55%, #c51b22);
+  box-shadow: 0 0.25em 0 #6b0a0e, 0 0 1.2em rgba(255, 40, 40, 0.55);
+}
+.ranom.on {
+  display: flex;
+  animation: anomin 0.4s cubic-bezier(0.3, 1.6, 0.5, 1), anompulse 1.2s 0.4s infinite;
+}
+.ranom-eye {
+  flex: none;
+  width: 3.4em;
+  height: 3.4em;
+  border-radius: 50%;
+  background: #fff;
+  border: 0.18em solid #8a0f14;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.ranom-eye img {
+  width: 82%;
+  animation: anomlook 2.4s infinite;
+}
+.ranom-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15em;
+}
+.ranom-t {
+  font-size: 1.45em;
+  line-height: 1;
+}
+.ranom-s {
+  font-size: 1em;
+  line-height: 1.1;
+}
+.ranom-bar {
+  position: relative;
+  height: 1.05em;
+  border-radius: 0.6em;
+  background: #fff;
+  border: 0.14em solid #8a0f14;
+  overflow: hidden;
+}
+.ranom-bar i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: #e3262e;
+  transition: width 0.3s linear;
+}
+.ranom-bar b {
+  position: relative;
+  display: block;
+  text-align: center;
+  font-size: 0.75em;
+  line-height: 1.35;
+}
+@keyframes anomin {
+  from {
+    transform: translateX(120%) scale(0.8);
+  }
+  to {
+    transform: none;
+  }
+}
+@keyframes anompulse {
+  50% {
+    box-shadow: 0 0.25em 0 #6b0a0e, 0 0 2.2em rgba(255, 40, 40, 0.95);
+  }
+}
+@keyframes anomlook {
+  0%, 40%, 100% {
+    transform: translateX(0);
+  }
+  50%, 65% {
+    transform: translateX(-12%);
+  }
+  75%, 90% {
+    transform: translateX(12%);
+  }
+}
+
+/* --- Left: money ------------------------------------------------------------------------------- */
+.rmoney {
+  position: absolute;
+  left: calc(var(--safe-l) + 0.7em);
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  height: 3.4em;
+  padding: 0 1.6em 0 0;
+  border-radius: 0 1.7em 1.7em 0;
+  background: var(--dark);
+  border: 0.16em solid #11142a;
+  border-left: 0;
+  margin-left: 1.6em;
+}
+.rmoney img {
+  width: 4.2em;
+  margin: -0.6em 0.2em 0 -1.8em;
+}
+.rmoney .v {
+  font-size: 1.9em;
+  color: #7cf05c;
+  min-width: 2.6em;
+}
+.rmoney.bump {
+  animation: pop 0.3s;
+}
+.rmoney .plus {
+  position: absolute;
+  right: -0.2em;
+  top: -0.6em;
+  color: #7cf05c;
+  font-size: 1.2em;
+  animation: rise 1s forwards;
+}
+
+/* --- Bottom: prompt, carry, hotbar, drop ------------------------------------------------------ */
+.rbottom {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--safe-b) + 0.6em);
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.45em;
+}
+.rcarry {
+  padding: 0.15em 1.3em;
+  border-radius: 1.2em;
+  border: 0.16em solid #a86a00;
+  background: linear-gradient(#ffe766, #ffb800);
+  font-size: 1.3em;
+}
+.rcarry.full {
+  background: linear-gradient(#ff9a7a, #ff5b3a);
+  border-color: #7d1d0d;
+}
+.rbar {
+  display: flex;
+  gap: 0.6em;
+  align-items: flex-end;
+}
+.rslot {
+  position: relative;
+  width: 5.2em;
+  height: 5.2em;
+  border-radius: 0.8em;
+  border: 0.18em solid #11142a;
+  background: var(--dark);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.rslot.sel {
+  background: linear-gradient(#ffe766, #ffc400);
+  border-color: #a86a00;
+  width: 6em;
+  height: 6em;
+}
+.rslot img {
+  width: 78%;
+}
+.rslot .num {
+  position: absolute;
+  left: -0.5em;
+  top: -0.6em;
+  width: 1.6em;
+  height: 1.6em;
+  border-radius: 0.4em;
+  background: #fff;
+  color: #1b1f3a;
+  font-size: 0.9em;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0.12em solid #1b1f3a;
+}
+.rslot .timer {
+  position: absolute;
+  right: 0.2em;
+  top: 0.05em;
+  color: #c9a2ff;
+  font-size: 0.85em;
+}
+.rslot .price {
+  position: absolute;
+  left: 0.3em;
+  right: 0.3em;
+  bottom: 0.25em;
+  border-radius: 0.5em;
+  background: linear-gradient(#7cf05c, #2bb02a);
+  font-size: 0.85em;
+  text-align: center;
+}
+.rslot.blaster.active {
+  border-color: #c9a2ff;
+  box-shadow: 0 0 0.8em #b07aff;
+}
+.rslot.blaster.active .timer {
+  color: #fff;
+}
+.rslot.cool img {
+  opacity: 0.45;
+}
+.rslot.bump {
+  animation: pop 0.3s;
+}
+.rprompt {
+  display: none;
+  align-items: center;
+  gap: 0.6em;
+  min-height: 44px;
+  padding: 0.35em 1.1em 0.35em 0.45em;
+  border-radius: 1.4em;
+  border: 0.18em solid var(--rim, #11142a);
+  font-size: 1.15em;
+  animation: pop 0.2s;
+}
+.rprompt.on {
+  display: flex;
+}
+.rprompt.off {
+  filter: grayscale(0.6) brightness(0.85);
+}
+.touch-ui .rprompt {
+  font-size: 1.3em;
+  padding: 0.5em 1.3em;
+}
+.rdrop {
+  position: absolute;
+  right: calc(var(--safe-r) + 0.8em);
+  bottom: calc(var(--safe-b) + 0.8em);
+  display: none;
+  align-items: center;
+  gap: 0.5em;
+  min-height: 44px;
+  padding: 0.3em 1.2em 0.3em 0.4em;
+  border-radius: 1.4em;
+  background: var(--dark);
+  border: 0.16em solid #11142a;
+  font-size: 1.2em;
+}
+.rdrop.on {
+  display: flex;
+}
+/* Touch: the jump / run / camera cluster lives bottom-right, so Drop sits above it. */
+.touch-ui .rdrop {
+  bottom: calc(var(--safe-b) + clamp(170px, 40vmin, 230px));
+}
+
+/* --- Reticle, edge arrow, floats, toasts ------------------------------------------------------ */
+.rreticle {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 2.2em;
+  height: 2.2em;
+  margin: -1.1em 0 0 -1.1em;
+  border-radius: 50%;
+  border: 0.2em solid #fff;
+  box-shadow: 0 0 0 0.12em #1b1f3a, inset 0 0 0 0.12em #1b1f3a;
+  opacity: 0.85;
+}
+.rreticle::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0.4em;
+  height: 0.4em;
+  margin: -0.2em 0 0 -0.2em;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 0.1em #1b1f3a;
+}
+.touch-ui .rreticle {
+  display: none;
+}
+.redge {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 3.6em;
+  height: 3.6em;
+  display: none;
+  filter: drop-shadow(0 0.15em 0 rgba(0, 0, 0, 0.35));
+}
+.redge.on {
+  display: block;
+}
+.rtoasts {
+  position: absolute;
+  left: 50%;
+  top: calc(var(--safe-t) + 11em);
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.4em;
+}
+.run-hud.narrow .rtoasts {
+  top: calc(var(--toolbar-h) + 10.5em);
+}
+.rfloats {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+.rfloat {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  color: #7cf05c;
+  font-size: 1.5em;
+  animation: rise 1.1s forwards;
+  white-space: nowrap;
+}
+.rfloat.ice {
+  color: #bfe6ff;
+}
+.rfloat.heart {
+  color: #ff7a8a;
+}
+
+/* --- Results window body ----------------------------------------------------------------------- */
+.rres {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6em;
+  padding: 1em 1.2em 1.2em;
+}
+.rres .row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1em;
+  padding: 0.5em 0.9em;
+  border-radius: 0.7em;
+  background: rgba(255, 255, 255, 0.08);
+  font-size: 1.15em;
+}
+.rres .row img {
+  width: 1.6em;
+  vertical-align: middle;
+  margin-right: 0.3em;
+}
+.rres .verdict {
+  text-align: center;
+  font-size: 1.6em;
+  padding: 0.2em 0;
+}
+.rres .verdict.win {
+  color: #ffd21f;
+}
+.rres .btns {
+  display: flex;
+  gap: 0.6em;
+  justify-content: center;
+}
+.rres .btns button {
+  min-height: 48px;
+  padding: 0.4em 1.4em;
+  border-radius: 0.9em;
+  border: 0.18em solid var(--rim);
+  font-size: 1.2em;
+}
+
+/* Short landscape phones: tighten the vertical stack. */
+.run-hud.short .rslot {
+  width: 4.4em;
+  height: 4.4em;
+}
+.run-hud.short .rslot.sel {
+  width: 5em;
+  height: 5em;
+}
+.run-hud.short .rtoasts {
+  top: calc(var(--safe-t) + 9em);
+}
+/* Portrait phones: smaller quest card, money moves up a bit. */
+.run-hud.portrait .rq {
+  min-width: 0;
+}
+.run-hud.portrait .rmoney {
+  top: 38%;
+}
+
+@keyframes pop {
+  0% { transform: scale(1); }
+  40% { transform: scale(1.12); }
+  100% { transform: scale(1); }
+}
+.rtop .rq.bump {
+  animation: pop 0.35s;
+}
+@keyframes rise {
+  from { opacity: 1; transform: translate(-50%, -50%); }
+  to { opacity: 0; transform: translate(-50%, -180%); }
+}
+@keyframes blink {
+  to { opacity: 0.45; }
+}
+
+/* --- Phones: keep clear of the touch controls and of each other ----------------------------- */
+/* Portrait: LEAVE sits beside hearts + clock (one row), the quest card goes under that row
+   (and under the Boxity toolbar), and the hotbar rises above the joystick / jump cluster. */
+.run-hud.portrait .rright {
+  flex-direction: row-reverse;
+  align-items: flex-start;
+}
+.run-hud.portrait .rtop {
+  top: max(calc(var(--toolbar-h) + 0.5em), calc(var(--safe-t) + 5em));
+}
+.run-hud.portrait .rtoasts {
+  top: max(calc(var(--toolbar-h) + 11em), calc(var(--safe-t) + 15em));
+}
+.touch-ui .run-hud.portrait .rbottom {
+  bottom: calc(var(--safe-b) + clamp(150px, 38vmin, 200px));
+}
+
+/* --- Shop interior: progress bar, chips, scoop mode, alarm --------------------------- */
+.rq-dots.many i {
+  width: 0.9em;
+}
+.rpbar {
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25em;
+  min-width: 17em;
+  max-width: min(24em, 90vw);
+  padding: 0.35em 1em 0.6em;
+  border-radius: 0.8em;
+  border: 0.18em solid #11142a;
+  background: var(--dark);
+  animation: pop 0.2s;
+}
+.rpbar.on {
+  display: flex;
+}
+.rpbar .t {
+  font-size: 1.35em;
+  white-space: nowrap;
+}
+.rpbar .track {
+  width: 100%;
+  height: 1.1em;
+  border-radius: 0.6em;
+  border: 0.16em solid #ffffff;
+  background: #11142a;
+  overflow: hidden;
+}
+.rpbar .track i {
+  display: block;
+  height: 100%;
+  width: 0;
+  border-radius: 0.5em;
+  background: linear-gradient(#fff9e6, #f1dfae);
+  transition: width 0.12s linear;
+}
+.rchips {
+  display: flex;
+  align-items: center;
+  gap: 0.4em;
+}
+.rchip {
+  display: none;
+  align-items: center;
+  gap: 0.35em;
+  padding: 0.1em 0.9em 0.1em 0.3em;
+  border-radius: 1.2em;
+  border: 0.16em solid #8a1d52;
+  background: linear-gradient(#ffc2dc, #ff7fb0);
+  font-size: 1.2em;
+}
+.rchip.on {
+  display: flex;
+}
+.rchip.tub {
+  border-color: #1d4c8f;
+  background: linear-gradient(#bfe6ff, #5aa7f5);
+}
+.rchip.cone {
+  background: linear-gradient(#fff, var(--cc, #ff7fb0));
+}
+.rchip img {
+  width: 1.7em;
+  height: 1.7em;
+}
+.rscoopx {
+  position: absolute;
+  right: calc(var(--safe-r) + 0.8em);
+  bottom: calc(var(--safe-b) + 0.8em);
+  display: none;
+  align-items: center;
+  gap: 0.5em;
+  min-height: 44px;
+  padding: 0.3em 0.5em 0.3em 1.2em;
+  border-radius: 1.4em;
+  font-size: 1.4em;
+}
+.run-hud.scooping .rscoopx {
+  display: flex;
+}
+.run-hud.scooping .rbottom,
+.run-hud.scooping .rdrop,
+.run-hud.scooping .rright,
+.run-hud.scooping .rq,
+.run-hud.scooping .rfree,
+.run-hud.scooping .redge,
+.run-hud.scooping .rreticle {
+  display: none !important;
+}
+body.scooping .touch-root {
+  display: none !important;
+}
+body.scooping canvas {
+  cursor: grab;
+}
+.rscoophint {
+  position: absolute;
+  left: 50%;
+  top: 46%;
+  transform: translate(-50%, -50%);
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: none;
+}
+.rscoophint.on {
+  display: flex;
+}
+.rscoophint .chev {
+  width: 2.4em;
+  height: 1.2em;
+  margin-top: -0.3em;
+  background: #ffd21f;
+  clip-path: polygon(50% 0, 100% 70%, 100% 100%, 50% 30%, 0 100%, 0 70%);
+  filter: drop-shadow(0 0 2px #1b1f3a);
+  animation: chevup 0.9s infinite;
+}
+.rscoophint .chev:nth-child(2) {
+  animation-delay: 0.15s;
+}
+.rscoophint .chev:nth-child(3) {
+  animation-delay: 0.3s;
+}
+.rscoophint .hand {
+  width: 3.4em;
+  height: 3.4em;
+  margin-top: 0.4em;
+  animation: handup 1.2s infinite ease-in-out;
+}
+.rscoophint .hand svg {
+  width: 100%;
+  height: 100%;
+}
+@keyframes chevup {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+@keyframes handup {
+  0% {
+    transform: translateY(1.2em);
+  }
+  70% {
+    transform: translateY(-2.4em);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(-2.4em);
+    opacity: 0;
+  }
+}
+.ralarm {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  box-shadow: inset 0 0 18vmin 4vmin rgba(255, 0, 0, 0.75);
+  transition: opacity 0.3s;
+}
+.ralarm.on {
+  animation: alarmflash 0.6s infinite alternate;
+}
+@keyframes alarmflash {
+  from {
+    opacity: 0.15;
+  }
+  to {
+    opacity: 0.9;
+  }
+}
+
+/* --- Shop board panels (Kitchen / Tools / Perks / Flavors) --------------------------- */
+.spanel .tabs {
+  display: flex;
+  justify-content: center;
+  gap: 0.6em;
+  margin-bottom: 0.7em;
+}
+.spanel .tab {
+  position: relative;
+  min-width: 7em;
+  min-height: 44px;
+  padding: 0.3em 1em;
+  border-radius: 0.7em;
+  font-size: 1.15em;
+}
+.spanel .tab .badge {
+  position: absolute;
+  right: -0.5em;
+  top: -0.6em;
+  min-width: 1.5em;
+  height: 1.5em;
+  border-radius: 1em;
+  background: #e3262e;
+  border: 0.12em solid #fff;
+  font-size: 0.8em;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.spanel .cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9.5em, 1fr));
+  gap: 0.6em;
+  max-width: min(46em, 92vw);
+}
+.spanel .card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.3em;
+  padding: 0.5em 0.5em 0.6em;
+  border-radius: 0.8em;
+  border: 0.18em solid #11142a;
+  background: var(--bg, linear-gradient(#7cf05c, #2bb02a));
+  text-align: center;
+}
+.spanel .card .nm {
+  font-size: 1.15em;
+  white-space: nowrap;
+}
+.spanel .card .ic {
+  width: 4.2em;
+  height: 4.2em;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.18);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.spanel .card .ic img {
+  width: 3.6em;
+  height: 3.6em;
+}
+.spanel .card .pips {
+  display: flex;
+  gap: 0.2em;
+}
+.spanel .card .pips i {
+  width: 0.9em;
+  height: 0.9em;
+  border-radius: 50%;
+  background: #23263a;
+  border: 0.1em solid #11142a;
+}
+.spanel .card .pips i.on {
+  background: #ffd21f;
+}
+.spanel .card .ds {
+  font-size: 0.95em;
+  min-height: 1.3em;
+}
+.spanel .card .bad {
+  color: #ff6b6b;
+}
+.spanel .card button {
+  width: 100%;
+  min-height: 44px;
+  font-size: 1.2em;
+  border-radius: 0.6em;
+}
+.spanel .card .tag {
+  position: absolute;
+  left: -0.4em;
+  top: 1.8em;
+  padding: 0.05em 0.6em;
+  border-radius: 0.6em;
+  background: #e3262e;
+  border: 0.12em solid #fff;
+  font-size: 0.8em;
+  transform: rotate(-8deg);
+}
+.spanel .card .tag.eq {
+  left: auto;
+  right: -0.4em;
+  top: 2.4em;
+  background: #2bb02a;
+  transform: rotate(8deg);
+}
+.spanel .card.cursed {
+  --bg: linear-gradient(#3a3f58, #1e2236);
+}
+.spanel .sub {
+  text-align: center;
+  margin-bottom: 0.6em;
+  font-size: 1.1em;
+}
+.spanel .foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.8em;
+  margin-top: 0.8em;
+  flex-wrap: wrap;
+}
+.spanel .slots {
+  display: flex;
+  align-items: center;
+  gap: 0.4em;
+}
+.spanel .slots i {
+  width: 2.2em;
+  height: 2.2em;
+  border-radius: 50%;
+  background: #2a2d45;
+  border: 0.14em solid #11142a;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-style: normal;
+}
+.spanel .slots i img {
+  width: 1.8em;
+  height: 1.8em;
+}
+.spanel .reroll {
+  min-height: 44px;
+  padding: 0.3em 1.4em;
+  font-size: 1.2em;
+  border-radius: 0.7em;
+}

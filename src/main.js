@@ -5,11 +5,14 @@ import { install as installInput, onKey } from './input.js'
 import { installTouch } from './touch.js'
 import { createPlayerBody, interpolate as interpolatePlayer, player, resetPlayer, respawn } from './player.js'
 import { setCameraSensitivity, syncYawToPlayer, update as updateCamera } from './camera.js'
-import { onModeChanged, toggleMode } from './modes.js'
+import { isFirstPerson, isModeLocked, lockMode, onModeChanged, toggleMode, unlockMode } from './modes.js'
 import { bodyCount, initPhysics, stepPhysics } from './physics.js'
 import { createLighting } from './lighting.js'
 import { createWorld } from './world.js'
 import { createLobby } from './lobby/index.js'
+import { createRun } from './run/index.js'
+import { initNet } from './net/net.js'
+import { createRemotePlayers } from './net/remotePlayers.js'
 import { createPostFx } from './postfx.js'
 import { setNeonBloom } from './propkit.js'
 import { buildDefaultCharacter, loadBaseCharacter } from './avatar/character.js'
@@ -82,7 +85,18 @@ const teleport = (x, y, z, facing = player.facing) => {
   resetPlayer({ x, y, z }, facing)
   syncYawToPlayer()
 }
-lobby = createLobby(scene, { preset, teleport, lighting })
+// A party that starts in the lobby plays its run in the Vault Freezer town (run/).
+lobby = createLobby(scene, { preset, teleport, lighting, onRun: async (info, control) => {
+    // The whole run is first person; the lobby stays third person.
+    lockMode('player')
+    try {
+      return await run.start(info, control)
+    } finally {
+      unlockMode('character')
+      syncYawToPlayer()
+    }
+  },
+})
 
 // --- Player avatar ----------------------------------------------------------
 // The Bloxity base rig (player.glb; procedural fallback if it fails), dressed
@@ -99,11 +113,15 @@ function setAvatar(next) {
   if (avatar) playerGroup.remove(avatar)
   disposeAnimator(animator)
   avatar = next
+  avatar.visible = !isFirstPerson()
   playerGroup.add(avatar)
   animator = makeAnimator(avatar)
 }
 
 setAvatar(buildDefaultCharacter()) // visible immediately; replaced once the rig loads
+
+const run = createRun(scene, { teleport, playerGroup, lobbyHud: lobby.hud, camera, canvas: renderer.domElement, lighting })
+const respawnHere = () => (run.active ? run.respawn() : respawn())
 
 async function loadAvatar() {
   // The SDK fires twice per change (optimistic + confirmed); only the newest load may land.
@@ -131,16 +149,28 @@ bloxity.subscribeAuth((s) => {
 })
 bloxity.onAvatarChanged(loadAvatar)
 bloxity.onProportionsChanged(() => applyProportions(avatar, bloxity.getProportions()))
-bloxity.onRespawnRequest(respawn)
+bloxity.onRespawnRequest(respawnHere)
 
 // --- Modes + keys --------------------------------------------------------------
 onModeChanged((mode) => {
-  playerGroup.visible = mode !== 'player' // first person: you are the camera
+  // First person: you are the camera. Only the avatar hides; what you carry stays in view.
+  if (avatar) avatar.visible = mode !== 'player'
+  // The camera toggle does nothing while a mode is locked (the run): hide the touch button.
+  const camBtn = document.querySelector('.touch-btn.mode')
+  if (camBtn) camBtn.style.display = isModeLocked() ? 'none' : ''
 })
 onKey('KeyV', toggleMode)
 onKey('KeyN', () => lighting.toggleDayNight())
-onKey('KeyR', respawn)
-installTouch({ mode: toggleMode, day: () => lighting.toggleDayNight(), respawn })
+onKey('KeyR', respawnHere)
+installTouch({ mode: toggleMode, day: () => lighting.toggleDayNight(), respawn: respawnHere })
+
+// --- Game server --------------------------------------------------------------
+// Saves, wheel / daily rewards, leaderboards and the other players in the lobby (net/).
+initNet({
+  pose: () => ({ ...player.renderPosition, yaw: player.facing, speed: Math.hypot(player.velocity.x, player.velocity.z) }),
+  inRun: () => run.active,
+})
+const others = createRemotePlayers(scene)
 
 // --- Loop -------------------------------------------------------------------
 const clock = new Clock()
@@ -166,7 +196,9 @@ renderer.setAnimationLoop(() => {
 
   updateCamera(camera, dt)
   world.update(dt, elapsed)
-  lobby.update(dt, elapsed, camera, renderer.domElement.clientHeight)
+  if (run.active) run.update(dt)
+  else lobby.update(dt, elapsed, camera, renderer.domElement.clientHeight)
+  others.update(dt, !run.active, p)
   lighting.update(dt, playerGroup.position)
   postfx.render()
 
@@ -184,5 +216,5 @@ window.addEventListener('beforeunload', bloxity.teardown)
 
 // Dev-only console hook, e.g. __game.teleport(-24, 0, 6, Math.PI / 2)
 if (import.meta.env.DEV) {
-  window.__game = { player, scene, renderer, camera, postfx, bodies: bodyCount, toggleMode, teleport, lobby }
+  window.__game = { player, scene, renderer, camera, postfx, bodies: bodyCount, toggleMode, teleport, lobby, run, others }
 }

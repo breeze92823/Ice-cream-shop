@@ -4,6 +4,7 @@
 // jump/land sounds, lamp glow at night, the PLAY! shortcut and the run hand-off.
 import { LOBBY, PARTY, SPAWN, SPAWN_FACING } from '../config.js'
 import { sfx } from '../audio.js'
+import { onChange } from '../save.js'
 import { player } from '../player.js'
 import { closeWindow, createHud, h, icon, windowOpen } from '../ui/hud.js'
 import { applyStats, clock, createPanels } from '../ui/panels.js'
@@ -16,6 +17,12 @@ export function createLobby(scene, { preset, teleport, lighting, onRun }) {
   const world = buildLobby(scene)
   const pads = createPads(scene, world.spots, preset)
   applyStats()
+  // A save loaded from the server (or another account's) changes the stats and upgrade cards.
+  onChange((_, what) => {
+    if (what !== 'sync') return
+    applyStats()
+    world.refreshCards()
+  })
 
   const fx = {
     burst(target) {
@@ -76,7 +83,17 @@ export function createLobby(scene, { preset, teleport, lighting, onRun }) {
     await wait(80)
     wipe.querySelector('.bar i').style.width = '100%'
     await wait(1800)
-    const handled = onRun ? await onRun(run) : false
+    // The run hides the wipe once the player is in (reveal) and puts it back when they leave
+    // (cover); its promise resolves after that, and we teleport home under the wipe.
+    const control = {
+      reveal: () => wipe.classList.remove('on'),
+      cover: (text) => {
+        wipe.querySelector('.t3').textContent = text
+        wipe.querySelector('.bar i').style.width = '100%'
+        wipe.classList.add('on')
+      },
+    }
+    const handled = onRun ? await onRun(run, control) : false
     if (!handled) {
       wipe.querySelector('.t3').textContent = 'Runs are coming soon — back to the lobby!'
       await wait(1600)

@@ -4,8 +4,8 @@
 //   waiting  - your slot with a crown, empty slots; full -> "Starting in 3";
 //              part-filled -> waits PARTY.fillWait s for players, then starts anyway
 //   start    - onStart({ chapter, mode, friendsOnly })
-// Leave (or walking off the pad) cancels. There is no matchmaking server yet, so
-// nobody else joins a party; the fill timer is where the net layer will plug in.
+// Leave (or walking off the pad) cancels. The server has no party matchmaking yet, so
+// nobody else joins a party; the fill timer is where it will plug in.
 import { PARTY } from '../config.js'
 import { chapterUnlocked } from '../save.js'
 import { sfx } from '../audio.js'

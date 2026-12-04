@@ -6,18 +6,37 @@
 import { MODES, START_MODE } from './config.js'
 
 let mode = START_MODE
+let locked = null // a mode forced by the game (the run is always first person)
 const listeners = new Set()
 
 export const getMode = () => mode
 export const isFirstPerson = () => mode === 'player'
 
-export function setMode(next) {
+function apply(next) {
   if (!MODES.includes(next) || next === mode) return
   mode = next
   for (const fn of listeners) fn(mode)
 }
 
+// Player choice (V, wheel, CAM button): ignored while a mode is locked.
+export function setMode(next) {
+  if (locked) return
+  apply(next)
+}
+
+// Forces `next` and keeps it until unlockMode(); unlockMode(to) switches to `to` after.
+export function lockMode(next) {
+  locked = next
+  apply(next)
+}
+export function unlockMode(to) {
+  locked = null
+  if (to) apply(to)
+}
+export const isModeLocked = () => !!locked
+
 export function toggleMode() {
+  if (locked) return
   setMode(MODES[(MODES.indexOf(mode) + 1) % MODES.length])
 }
 

@@ -9,6 +9,8 @@ import { AUDIO, COARSE_POINTER } from './config.js'
 
 let ctx = null
 let master, sfxBus, musicBus, ambBus, pinkBuf, whiteBuf
+let blenderVoice = null
+let alarmVoice = null
 const prefs = { music: true, sfx: true }
 try {
   Object.assign(prefs, JSON.parse(localStorage.getItem(AUDIO.storageKey) || '{}'))
@@ -39,8 +41,12 @@ function applyLevels() {
   const t = ctx.currentTime
   sfxBus.gain.setTargetAtTime(prefs.sfx ? AUDIO.sfx : 0, t, 0.05)
   ambBus.gain.setTargetAtTime(prefs.sfx ? AUDIO.ambience : 0, t, 0.3)
-  musicBus.gain.setTargetAtTime(prefs.music ? AUDIO.music : 0, t, 0.3)
+  musicBus.gain.setTargetAtTime(prefs.music ? AUDIO.music * (1 - musicDuck) : 0, t, 0.6)
 }
+// The night shift ducks the cheerful music (0 = full, 1 = silent).
+let musicDuck = 0
+let nightVoice = null
+let dangerVoice = null
 
 function noiseBuffer(kind) {
   const len = ctx.sampleRate * 2
@@ -257,7 +263,540 @@ export const sfx = {
     if (!live() || !limit('land', 120)) return
     noise({ f: 300, f2: 120, type: 'lowpass', d: 0.12, gain: 0.12 * power, white: false })
   },
+  // Ice cube dropped into the blender bowl: a short clink + a thud.
+  plop(i = 0) {
+    if (!live() || !limit('plop', 50)) return
+    const t = ctx.currentTime
+    bell(t, 1900 * semi((i * 3) % 7), 0.05, sfxBus, 0.25)
+    noise({ t, f: 240, f2: 110, type: 'lowpass', d: 0.09, gain: 0.12, white: false })
+  },
+  // Blender motor: on > 0 ramps a rough motor hum up to that loudness (0..1); 0 stops it.
+  // One persistent voice, so calling it every frame costs nothing.
+  blender(level) {
+    if (!live()) return
+    if (!blenderVoice) {
+      if (level <= 0) return
+      const o = ctx.createOscillator()
+      o.type = 'sawtooth'
+      o.frequency.value = 92
+      const o2 = ctx.createOscillator()
+      o2.type = 'square'
+      o2.frequency.value = 184.7
+      const wob = ctx.createOscillator()
+      wob.frequency.value = 7
+      const wobG = ctx.createGain()
+      wobG.gain.value = 6
+      wob.connect(wobG).connect(o.frequency)
+      const s = ctx.createBufferSource()
+      s.buffer = whiteBuf
+      s.loop = true
+      const bp = ctx.createBiquadFilter()
+      bp.type = 'bandpass'
+      bp.frequency.value = 2400
+      bp.Q.value = 0.8
+      const lp = ctx.createBiquadFilter()
+      lp.type = 'lowpass'
+      lp.frequency.value = 1400
+      const g = ctx.createGain()
+      g.gain.value = 0.0001
+      const ng = ctx.createGain()
+      ng.gain.value = 0.25
+      o.connect(lp)
+      o2.connect(lp)
+      lp.connect(g)
+      s.connect(bp).connect(ng).connect(g)
+      g.connect(sfxBus)
+      for (const n of [o, o2, wob, s]) n.start()
+      blenderVoice = { g, o, o2, nodes: [o, o2, wob, s], level: 0 }
+    }
+    const v = blenderVoice
+    const want = Math.max(0, Math.min(1, level))
+    if (Math.abs(want - v.level) < 0.02) return
+    v.level = want
+    const t = ctx.currentTime
+    v.g.gain.setTargetAtTime(Math.max(0.0001, want * 0.07), t, 0.08)
+    v.o.frequency.setTargetAtTime(70 + want * 40, t, 0.2)
+    v.o2.frequency.setTargetAtTime(140 + want * 80, t, 0.2)
+  },
+  // Blending finished: a cheerful two-bell ding.
+  ding() {
+    if (!live()) return
+    const t = ctx.currentTime
+    bell(t, 1319, 0.12)
+    bell(t + 0.12, 1760, 0.12, sfxBus, 1.2)
+    buzz(30)
+  },
+  // Cash register for serving a customer.
+  register() {
+    if (!live()) return
+    const t = ctx.currentTime
+    noise({ t, f: 3000, q: 3, d: 0.05, gain: 0.1 })
+    bell(t + 0.06, 2093, 0.1, sfxBus, 0.7)
+    bell(t + 0.06, 2637, 0.06, sfxBus, 0.7)
+    buzz(25)
+  },
+  // A scoop of ice cream plopping onto a cone (soft, bouncy).
+  pop() {
+    if (!live() || !limit('pop', 60)) return
+    const t = ctx.currentTime
+    tone({ t, f: 420, f2: 880, type: 'sine', d: 0.09, gain: 0.14 })
+    noise({ t, f: 500, f2: 200, type: 'lowpass', d: 0.08, gain: 0.08, white: false })
+  },
+  // Scoop dragging through ice cream: a short creamy scrape; level 0..1 from drag speed.
+  scrape(level = 1) {
+    if (!live() || !limit('scrape', 70)) return
+    noise({ f: 700 + level * 900, q: 1.6, a: 0.02, d: 0.09, gain: 0.05 + level * 0.07, white: false })
+  },
+  // A finished cone: rising sparkle arpeggio.
+  cone() {
+    if (!live()) return
+    const t = ctx.currentTime
+    ;[0, 4, 7, 12].forEach((n, i) => bell(t + i * 0.06, 1047 * semi(n), 0.08, sfxBus, 0.6))
+    buzz([20, 30, 20])
+  },
+  // Flavour machine nozzle squirt.
+  squirt() {
+    if (!live() || !limit('squirt', 120)) return
+    noise({ f: 1800, f2: 600, q: 2, a: 0.01, d: 0.16, gain: 0.08 })
+  },
+  // Roller shutter: a rattling slide, a heavy clank when it hits the bottom (down = true).
+  shutter(down) {
+    if (!live() || !limit('shutter' + down, 300)) return
+    const t = ctx.currentTime
+    if (down) {
+      noise({ t, f: 180, type: 'lowpass', d: 0.25, gain: 0.3, white: false })
+      tone({ t, f: 90, f2: 50, type: 'square', d: 0.2, gain: 0.08, filter: 600 })
+      buzz([40, 30, 60])
+    } else {
+      for (let i = 0; i < 8; i++) noise({ t: t + i * 0.07, f: 1400, q: 4, d: 0.04, gain: 0.05 })
+    }
+  },
+  // Shutters starting to roll down (rattle), separate from the clank.
+  rattle() {
+    if (!live()) return
+    const t = ctx.currentTime
+    for (let i = 0; i < 12; i++) noise({ t: t + i * 0.05, f: 1100 + (i % 3) * 200, q: 5, d: 0.035, gain: 0.06 })
+  },
+  // Alarm siren while the shutters are down (on/off; one persistent voice).
+  alarm(on) {
+    if (!live()) return
+    if (on && !alarmVoice) {
+      const o = ctx.createOscillator()
+      o.type = 'square'
+      const lfo = ctx.createOscillator()
+      lfo.frequency.value = 1.6
+      const depth = ctx.createGain()
+      depth.gain.value = 260
+      lfo.connect(depth).connect(o.frequency)
+      o.frequency.value = 760
+      const lp = ctx.createBiquadFilter()
+      lp.frequency.value = 1800
+      const g = ctx.createGain()
+      g.gain.value = 0.0001
+      g.gain.setTargetAtTime(0.045, ctx.currentTime, 0.05)
+      o.connect(lp).connect(g).connect(sfxBus)
+      o.start()
+      lfo.start()
+      alarmVoice = { o, lfo, g }
+    } else if (!on && alarmVoice) {
+      const v = alarmVoice
+      alarmVoice = null
+      v.g.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.08)
+      setTimeout(() => {
+        v.o.stop()
+        v.lfo.stop()
+      }, 500)
+    }
+  },
+  // The anomaly vanishing: a reversed whoosh with a low drop.
+  poof() {
+    if (!live()) return
+    const t = ctx.currentTime
+    noise({ t, f: 3000, f2: 200, q: 0.8, a: 0.02, d: 0.45, gain: 0.18 })
+    tone({ t, f: 600, f2: 70, type: 'sawtooth', d: 0.5, gain: 0.06, filter: 1200 })
+  },
+  // A happy customer (little two-note hum) / an upset one (descending buzz).
+  happy() {
+    if (!live() || !limit('happy', 200)) return
+    const t = ctx.currentTime
+    tone({ t, f: 660, type: 'triangle', d: 0.1, gain: 0.1 })
+    tone({ t: t + 0.11, f: 990, type: 'triangle', d: 0.16, gain: 0.1 })
+  },
+  sad() {
+    if (!live() || !limit('sad', 200)) return
+    const t = ctx.currentTime
+    tone({ t, f: 330, f2: 196, type: 'sawtooth', d: 0.4, gain: 0.06, filter: 1200 })
+  },
+  // A door opening (creak up) or closing (thud).
+  door(open) {
+    if (!live() || !limit('door', 150)) return
+    if (open) noise({ f: 500, f2: 900, q: 6, a: 0.05, d: 0.25, gain: 0.05 })
+    else noise({ f: 220, type: 'lowpass', d: 0.12, gain: 0.14, white: false })
+  },
+  // Big payout: a cascade of coins.
+  cash() {
+    if (!live()) return
+    const t = ctx.currentTime
+    for (let i = 0; i < 6; i++) bell(t + i * 0.05, 2400 + (i % 3) * 300, 0.05, sfxBus, 0.3)
+    buzz([30, 20, 30])
+  },
+  // --- Anomalies (g = 0..1 loudness by distance to the player) ---
+  // The first anomaly reaches the window: a dissonant low stab and a falling bell.
+  anomaly() {
+    if (!live()) return
+    const t = ctx.currentTime
+    tone({ t, f: 98, f2: 82, type: 'sawtooth', a: 0.02, d: 1.2, gain: 0.12, filter: 700 })
+    tone({ t, f: 104, f2: 87, type: 'sawtooth', a: 0.02, d: 1.2, gain: 0.1, filter: 700 })
+    bell(t + 0.05, 1480, 0.09, sfxBus, 1.2)
+    bell(t + 0.05, 1568, 0.07, sfxBus, 1.2)
+    noise({ t, f: 300, f2: 90, type: 'lowpass', a: 0.01, d: 0.6, gain: 0.18, white: false })
+    buzz([60, 40, 60])
+  },
+  // A hand shooting through the window: quick rising whoosh + a grab click.
+  snatch() {
+    if (!live()) return
+    const t = ctx.currentTime
+    noise({ t, f: 500, f2: 3200, q: 1, a: 0.02, d: 0.18, gain: 0.16 })
+    noise({ t: t + 0.16, f: 1800, q: 6, d: 0.03, gain: 0.12 })
+    tone({ t: t + 0.16, f: 300, f2: 120, type: 'square', d: 0.06, gain: 0.05, filter: 900 })
+  },
+  // The till being emptied: the drawer bell, then coins cascading DOWN in pitch.
+  steal() {
+    if (!live()) return
+    const t = ctx.currentTime
+    bell(t, 2093, 0.1, sfxBus, 0.5)
+    for (let i = 0; i < 12; i++) bell(t + 0.08 + i * 0.055, 2600 - i * 130 + (i % 2) * 90, 0.05, sfxBus, 0.25)
+    noise({ t: t + 0.05, f: 5000, type: 'highpass', a: 0.05, d: 0.6, gain: 0.04 })
+    tone({ t: t + 0.4, f: 220, f2: 110, type: 'sawtooth', d: 0.5, gain: 0.05, filter: 900 })
+    buzz([40, 30, 40, 30, 80])
+  },
+  // A creepy "heh heh heh heh": formant-ish saw pulses falling in pitch, with breath.
+  laugh() {
+    if (!live()) return
+    const t = ctx.currentTime
+    for (let i = 0; i < 5; i++) {
+      const f = 210 - i * 14
+      tone({ t: t + i * 0.15, f: f * 1.15, f2: f, type: 'sawtooth', a: 0.01, d: 0.1, gain: 0.12, filter: 1400 })
+      tone({ t: t + i * 0.15, f: f * 2.3, f2: f * 2, type: 'square', a: 0.01, d: 0.07, gain: 0.03, filter: 2400 })
+      noise({ t: t + i * 0.15, f: 1800, q: 1.5, a: 0.01, d: 0.09, gain: 0.05 })
+    }
+  },
+  // The Giant's footstep: a heavy low thud.
+  stomp(g = 1) {
+    if (!live() || g <= 0.02 || !limit('stomp', 180)) return
+    const t = ctx.currentTime
+    tone({ t, f: 70, f2: 38, type: 'sine', a: 0.005, d: 0.22, gain: 0.22 * g })
+    noise({ t, f: 180, type: 'lowpass', d: 0.12, gain: 0.12 * g, white: false })
+  },
+  // The Turner's neck snapping round: two dry cracks.
+  crack(g = 1) {
+    if (!live() || g <= 0.02 || !limit('crack', 150)) return
+    const t = ctx.currentTime
+    for (const dt of [0, 0.05]) noise({ t: t + dt, f: 2600, q: 3, a: 0.002, d: 0.025, gain: 0.12 * g })
+    noise({ t, f: 500, f2: 300, q: 4, a: 0.01, d: 0.12, gain: 0.05 * g })
+  },
+  // The Glitch skipping: a bitcrushed zap.
+  glitch(g = 1) {
+    if (!live() || g <= 0.02 || !limit('glitch', 90)) return
+    const t = ctx.currentTime
+    const f = 300 + Math.random() * 1200
+    tone({ t, f, f2: f * (Math.random() < 0.5 ? 0.5 : 2), type: 'square', a: 0.002, d: 0.06, gain: 0.05 * g, filter: 3000 })
+    noise({ t, f: 4000, q: 2, a: 0.002, d: 0.04, gain: 0.05 * g })
+  },
+  // --- Penguin Helper (g = 0..1 loudness by distance to the player) ---
+  // Little flipper-foot pat while it waddles.
+  waddle(g = 1) {
+    if (!live() || !limit('waddle', 90)) return
+    noise({ f: 700 + Math.random() * 300, q: 3, d: 0.035, gain: 0.035 * g })
+    noise({ f: 220, type: 'lowpass', d: 0.04, gain: 0.04 * g, white: false })
+  },
+  // Cheerful squeaks: hired / woken up.
+  penguinHappy() {
+    if (!live()) return
+    const t = ctx.currentTime
+    ;[0, 5, 9].forEach((n, i) => {
+      const f = 880 * semi(n)
+      tone({ t: t + i * 0.09, f, f2: f * 1.35, type: 'triangle', d: 0.08, gain: 0.1 })
+      tone({ t: t + i * 0.09 + 0.04, f: f * 1.3, f2: f, type: 'sine', d: 0.06, gain: 0.06 })
+    })
+    bell(t + 0.3, 1760, 0.07, sfxBus, 0.6)
+  },
+  // Ice tossed onto the belt.
+  toss(g = 1) {
+    if (!live() || !limit('toss', 120)) return
+    noise({ f: 400, f2: 2200, q: 0.8, a: 0.06, d: 0.18, gain: 0.1 * g })
+    tone({ f: 620, f2: 1100, type: 'triangle', d: 0.08, gain: 0.06 * g })
+  },
+  // A long sleepy yawn sliding down.
+  yawn(g = 1) {
+    if (!live()) return
+    const t = ctx.currentTime
+    tone({ t, f: 520, f2: 760, type: 'sawtooth', a: 0.25, d: 0.35, gain: 0.07 * g, filter: 1300 })
+    tone({ t: t + 0.55, f: 700, f2: 240, type: 'sawtooth', a: 0.05, d: 0.9, gain: 0.07 * g, filter: 1100 })
+    noise({ t: t + 0.5, f: 900, f2: 400, q: 1.5, a: 0.1, d: 0.8, gain: 0.05 * g, white: false })
+  },
+  // One snore: a raspy inhale, then a whistling exhale.
+  snore(g = 1) {
+    if (!live() || !limit('snore', 800)) return
+    const t = ctx.currentTime
+    noise({ t, f: 260, f2: 520, type: 'bandpass', q: 2, a: 0.45, d: 0.35, gain: 0.16 * g, white: false })
+    tone({ t, f: 70, f2: 95, type: 'sawtooth', a: 0.45, d: 0.35, gain: 0.05 * g, filter: 380 })
+    tone({ t: t + 1.0, f: 1500, f2: 900, type: 'sine', a: 0.1, d: 0.6, gain: 0.03 * g })
+    noise({ t: t + 1.0, f: 1200, f2: 600, q: 4, a: 0.1, d: 0.55, gain: 0.04 * g })
+  },
+  // Penguin Coffee: a pour (bubbly noise) and a perky rising chime.
+  coffee() {
+    if (!live()) return
+    const t = ctx.currentTime
+    noise({ t, f: 900, f2: 1800, q: 2, a: 0.05, d: 0.6, gain: 0.08 })
+    for (let i = 0; i < 6; i++) tone({ t: t + 0.05 + i * 0.08, f: 500 + Math.random() * 400, f2: 900, type: 'sine', d: 0.05, gain: 0.04 })
+    ;[0, 4, 7, 12, 16].forEach((n, i) => bell(t + 0.45 + i * 0.06, 1047 * semi(n), 0.08))
+    buzz(25)
+  },
+  // A wake-up poke: a bonk + a grumpy squeak that rises as it gets closer to waking.
+  poke(k = 0) {
+    if (!live() || !limit('poke', 60)) return
+    const t = ctx.currentTime
+    noise({ t, f: 260, f2: 120, type: 'lowpass', d: 0.08, gain: 0.14, white: false })
+    const f = 420 + k * 520
+    tone({ t: t + 0.03, f, f2: f * 0.7, type: 'triangle', d: 0.1, gain: 0.09 })
+    buzz(15)
+  },
   // Soft sneaker tap on asphalt.
+  // --- Night shift ------------------------------------------------------------------
+  // Eerie bed under the night: two detuned low saws through a slow-swept lowpass, plus
+  // wind (pink noise). level 0..1; also ducks the music.
+  night(level) {
+    if (!live()) return
+    const want = Math.max(0, Math.min(1, level))
+    if (Math.abs(want - musicDuck * 1.25) > 0.01) {
+      musicDuck = want * 0.8
+      applyLevels()
+    }
+    if (!nightVoice) {
+      if (want <= 0) return
+      const g = ctx.createGain()
+      g.gain.value = 0.0001
+      const lp = ctx.createBiquadFilter()
+      lp.type = 'lowpass'
+      lp.frequency.value = 260
+      lp.Q.value = 4
+      const sweep = ctx.createOscillator()
+      sweep.frequency.value = 0.07
+      const sweepG = ctx.createGain()
+      sweepG.gain.value = 140
+      sweep.connect(sweepG).connect(lp.frequency)
+      const nodes = [sweep]
+      for (const f of [55, 55.6, 82.4]) {
+        const o = ctx.createOscillator()
+        o.type = 'sawtooth'
+        o.frequency.value = f
+        const og = ctx.createGain()
+        og.gain.value = f > 80 ? 0.25 : 0.5
+        o.connect(og).connect(lp)
+        nodes.push(o)
+      }
+      const wind = ctx.createBufferSource()
+      wind.buffer = pinkBuf
+      wind.loop = true
+      const bp = ctx.createBiquadFilter()
+      bp.type = 'bandpass'
+      bp.frequency.value = 500
+      bp.Q.value = 0.7
+      const gust = ctx.createOscillator()
+      gust.frequency.value = 0.11
+      const gustG = ctx.createGain()
+      gustG.gain.value = 260
+      gust.connect(gustG).connect(bp.frequency)
+      const wg = ctx.createGain()
+      wg.gain.value = 0.7
+      wind.connect(bp).connect(wg).connect(g)
+      nodes.push(wind, gust)
+      lp.connect(g)
+      g.connect(sfxBus)
+      for (const n of nodes) n.start()
+      nightVoice = { g, nodes, level: 0 }
+    }
+    const v = nightVoice
+    if (Math.abs(want - v.level) < 0.02) return
+    v.level = want
+    v.g.gain.setTargetAtTime(Math.max(0.0001, want * 0.12), ctx.currentTime, 1.2)
+  },
+  // Danger: a heartbeat that speeds up with level, and a thin high tension tone. 0 = off.
+  danger(level) {
+    if (!live()) return
+    const want = Math.max(0, Math.min(1, level))
+    if (!dangerVoice) {
+      if (want <= 0) return
+      const o = ctx.createOscillator()
+      o.type = 'sine'
+      o.frequency.value = 1760
+      const o2 = ctx.createOscillator()
+      o2.type = 'sine'
+      o2.frequency.value = 1767
+      const g = ctx.createGain()
+      g.gain.value = 0.0001
+      o.connect(g)
+      o2.connect(g)
+      g.connect(sfxBus)
+      o.start()
+      o2.start()
+      dangerVoice = { o, o2, g, level: 0, next: ctx.currentTime }
+      dangerVoice.timer = setInterval(() => {
+        const d = dangerVoice
+        if (!d || !live() || d.level <= 0) return
+        const now = ctx.currentTime
+        while (d.next < now + 0.15) {
+          const t = Math.max(d.next, now)
+          // lub-dub
+          tone({ t, f: 62, f2: 40, d: 0.16, gain: 0.5 * (0.5 + d.level * 0.5), filter: 200 })
+          tone({ t: t + 0.17, f: 54, f2: 36, d: 0.14, gain: 0.35 * (0.5 + d.level * 0.5), filter: 200 })
+          d.next = t + 60 / (70 + d.level * 90)
+        }
+      }, 60)
+    }
+    const v = dangerVoice
+    if (Math.abs(want - v.level) < 0.02) return
+    v.level = want
+    v.g.gain.setTargetAtTime(Math.max(0.0001, want * 0.012), ctx.currentTime, 0.3)
+  },
+  // The power dies: a falling whine and a heavy clunk.
+  powerDown() {
+    if (!live()) return
+    const t = ctx.currentTime
+    tone({ t, f: 420, f2: 38, type: 'sawtooth', a: 0.01, d: 1.3, gain: 0.12, filter: 900 })
+    tone({ t, f: 120, f2: 30, type: 'square', a: 0.01, d: 1.1, gain: 0.06, filter: 400 })
+    noise({ t: t + 0.02, f: 140, type: 'lowpass', d: 0.35, gain: 0.5, white: false })
+    noise({ t, f: 3000, q: 3, d: 0.12, gain: 0.15 })
+    buzz([60, 40, 120])
+  },
+  // The power comes back: a rising hum, a click and a bright chord.
+  powerUp() {
+    if (!live()) return
+    const t = ctx.currentTime
+    tone({ t, f: 50, f2: 240, type: 'sawtooth', a: 0.05, d: 0.9, gain: 0.08, filter: 1200 })
+    noise({ t, f: 2400, q: 6, d: 0.05, gain: 0.2 })
+    for (const [i, n] of [0, 4, 7, 12].entries()) bell(t + 0.35 + i * 0.07, 523.25 * semi(n), 0.13)
+  },
+  // A breaker switch flipped: a heavy plastic clack.
+  breaker(good = true) {
+    if (!live()) return
+    const t = ctx.currentTime
+    noise({ t, f: 1800, q: 4, d: 0.035, gain: 0.35 })
+    noise({ t, f: 220, type: 'lowpass', d: 0.08, gain: 0.35, white: false })
+    tone({ t: t + 0.02, f: good ? 880 : 300, f2: good ? 1320 : 220, type: 'triangle', d: 0.1, gain: 0.07 })
+    buzz(15)
+  },
+  // Electric crackle: a few random short bursts.
+  spark(g = 1) {
+    if (!live() || !limit('spark', 70)) return
+    const t = ctx.currentTime
+    for (let i = 0; i < 4; i++) noise({ t: t + Math.random() * 0.12, f: 3000 + Math.random() * 4000, q: 8, a: 0.001, d: 0.02 + Math.random() * 0.03, gain: 0.12 * g })
+    tone({ t, f: 120, type: 'sawtooth', d: 0.08, gain: 0.03 * g, filter: 2000 })
+  },
+  // A wire plugged in / dropped.
+  wire(ok = true) {
+    if (!live()) return
+    const t = ctx.currentTime
+    if (ok) {
+      noise({ t, f: 2600, q: 5, d: 0.03, gain: 0.3 })
+      tone({ t: t + 0.03, f: 660, f2: 990, type: 'triangle', d: 0.14, gain: 0.12 })
+      this.spark(0.7)
+    } else {
+      tone({ t, f: 140, f2: 90, type: 'square', d: 0.18, gain: 0.07, filter: 900 })
+    }
+    buzz(ok ? 20 : [30, 30, 30])
+  },
+  // Tape wrapped round a cut: a sticky rip.
+  tape() {
+    if (!live()) return
+    const t = ctx.currentTime
+    noise({ t, f: 1500, f2: 5000, q: 1.5, a: 0.01, d: 0.22, gain: 0.25 })
+    for (let i = 0; i < 6; i++) noise({ t: t + i * 0.03, f: 2500, q: 6, a: 0.001, d: 0.015, gain: 0.08 })
+    buzz(25)
+  },
+  // Digital static / glitch burst.
+  glitch(g = 1) {
+    if (!live() || !limit('glitch', 90)) return
+    const t = ctx.currentTime
+    noise({ t, f: 4000, type: 'highpass', a: 0.002, d: 0.12, gain: 0.12 * g })
+    tone({ t, f: 80 + Math.random() * 600, type: 'square', d: 0.06, gain: 0.04 * g, filter: 3000 })
+    tone({ t: t + 0.06, f: 900 + Math.random() * 900, type: 'square', d: 0.04, gain: 0.03 * g, filter: 4000 })
+  },
+  // A monster shows up: a detuned descending screech over a deep boom.
+  screech() {
+    if (!live() || !limit('screech', 600)) return
+    const t = ctx.currentTime
+    for (const [f, d] of [[1400, 0], [1480, 0.02], [960, 0.05]]) tone({ t: t + d, f, f2: f * 0.35, type: 'sawtooth', a: 0.02, d: 1.0, gain: 0.07, filter: 3500 })
+    noise({ t, f: 2000, f2: 600, q: 2, a: 0.02, d: 0.9, gain: 0.2 })
+    tone({ t, f: 70, f2: 28, type: 'sine', a: 0.01, d: 1.4, gain: 0.45 })
+    buzz([100, 50, 200])
+  },
+  // A low growl (the stalker close by).
+  growl(g = 1) {
+    if (!live() || !limit('growl', 1400)) return
+    const t = ctx.currentTime
+    tone({ t, f: 70, f2: 52, type: 'sawtooth', a: 0.15, d: 0.9, gain: 0.12 * g, filter: 320 })
+    tone({ t, f: 73, f2: 50, type: 'sawtooth', a: 0.15, d: 0.9, gain: 0.1 * g, filter: 320 })
+    noise({ t, f: 300, q: 1, a: 0.2, d: 0.8, gain: 0.12 * g, white: false })
+  },
+  // The watcher steps closer while you're not looking: a reversed swell and a knock.
+  creep() {
+    if (!live()) return
+    const t = ctx.currentTime
+    noise({ t, f: 300, f2: 2500, q: 2, a: 0.35, d: 0.05, gain: 0.18 })
+    noise({ t: t + 0.4, f: 120, type: 'lowpass', d: 0.15, gain: 0.4, white: false })
+  },
+  // You got hit.
+  hurt() {
+    if (!live()) return
+    const t = ctx.currentTime
+    noise({ t, f: 180, type: 'lowpass', d: 0.25, gain: 0.7, white: false })
+    noise({ t, f: 2400, q: 1, d: 0.12, gain: 0.25 })
+    tone({ t, f: 300, f2: 90, type: 'square', d: 0.25, gain: 0.08, filter: 1200 })
+    buzz([80])
+  },
+  // Caught: a long scream into a low drone that fades.
+  death() {
+    if (!live()) return
+    const t = ctx.currentTime
+    this.screech()
+    tone({ t: t + 0.3, f: 110, f2: 27.5, type: 'sawtooth', a: 0.05, d: 2.6, gain: 0.16, filter: 600 })
+    noise({ t: t + 0.3, f: 800, f2: 80, q: 0.8, a: 0.05, d: 2.4, gain: 0.25, white: false })
+    buzz([200, 80, 400])
+  },
+  // Safe inside: a soft rising shimmer.
+  safe() {
+    if (!live() || !limit('safe', 1500)) return
+    const t = ctx.currentTime
+    for (const [i, n] of [0, 7, 12].entries()) bell(t + i * 0.09, 392 * semi(n), 0.08, sfxBus, 0.7)
+  },
+  // Dusk / dawn stingers.
+  dusk() {
+    if (!live()) return
+    const t = ctx.currentTime
+    for (const [i, n] of [12, 8, 3, 0].entries()) bell(t + i * 0.22, 261.63 * semi(n), 0.12, sfxBus, 1.4)
+    tone({ t, f: 65.4, type: 'sine', a: 0.5, d: 2.5, gain: 0.2 })
+  },
+  dawn() {
+    if (!live()) return
+    const t = ctx.currentTime
+    for (const [i, n] of [0, 4, 7, 12, 16].entries()) bell(t + i * 0.12, 392 * semi(n), 0.14, sfxBus, 1.2)
+  },
+  // A lamp flickering out: buzz-buzz-click.
+  flicker() {
+    if (!live() || !limit('flicker', 120)) return
+    const t = ctx.currentTime
+    tone({ t, f: 120, type: 'sawtooth', d: 0.06, gain: 0.05, filter: 1800 })
+    noise({ t, f: 5000, q: 4, a: 0.001, d: 0.02, gain: 0.08 })
+  },
+  // SHIFT OVER: a sad slide then counting ticks are separate (tick()).
+  shiftOver() {
+    if (!live()) return
+    const t = ctx.currentTime
+    for (const [i, n] of [7, 6, 5, 0].entries()) tone({ t: t + i * 0.28, f: 392 * semi(n - 7), type: 'triangle', a: 0.01, d: i === 3 ? 0.9 : 0.25, gain: 0.14 })
+    noise({ t: t + 1.0, f: 200, type: 'lowpass', d: 0.4, gain: 0.3, white: false })
+  },
   step(left) {
     if (!live()) return
     noise({ f: left ? 1300 : 1500, q: 2.5, d: 0.04, gain: 0.05 })

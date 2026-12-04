@@ -485,7 +485,7 @@ export function paintLeaderboard(title, rows, { color = '#ff7a2e', fmt = (v) => 
       ctx.textAlign = 'center'
       ctx.textBaseline = 'middle'
       ctx.fillStyle = '#1b1f3a'
-      ctx.fillText(String(i + 1), 56, y + 21)
+      ctx.fillText(String(r.rank ?? i + 1), 56, y + 21)
       ctx.textAlign = 'left'
       ctx.font = FONT(22, 600)
       ctx.fillStyle = r.you ? '#1f7d2a' : '#26315f'

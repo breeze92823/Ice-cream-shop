@@ -2,7 +2,8 @@
 //   Shop, Daily rewards (HUD buttons), and the spot panels that open when you
 //   stand on a spot: an upgrade pad, the CLASSES counter, the spin wheel.
 import { ECONOMY, PHYSICS } from '../config.js'
-import { addItem, changed, onChange, save, spend, upgradeLevel, upgradePrice } from '../save.js'
+import { addItem, applyServer, changed, onChange, save, spend, upgradeLevel, upgradePrice } from '../save.js'
+import { buySpin, requestDaily, requestSpin, rewardNow, serverRewards } from '../net/net.js'
 import { sfx } from '../audio.js'
 import { cashHTML, fmt, h, icon, openWindow, tap } from './hud.js'
 
@@ -19,7 +20,12 @@ export function applyStats() {
 
 // Grants a shop/wheel item bundle.
 function grant(gives) {
-  for (const [k, n] of Object.entries(gives)) if (n) addItem(k, n)
+  for (const [k, n] of Object.entries(gives)) {
+    if (!n) continue
+    addItem(k, n)
+    // A stored account's spins are counted by the server: tell it about the ones just paid for.
+    if (k === 'spins' && serverRewards()) for (let i = 0; i < n; i++) buySpin()
+  }
 }
 
 export function createPanels(hud, fx) {
@@ -76,7 +82,7 @@ export function createPanels(hud, fx) {
   }
 
   // --- Daily ----------------------------------------------------------------------------------
-  const now = () => Date.now()
+  const now = () => rewardNow()
   function dailyState() {
     const since = (now() - save.dailyAt) / 1000
     const ready = !save.dailyAt || since >= ECONOMY.dailyCooldown
@@ -105,12 +111,27 @@ export function createPanels(hud, fx) {
       claim.className = `cbtn chk ${st.ready ? 'btn-green' : 'btn-grey'}`
       claim.innerHTML = st.ready ? `<span class="ol">CLAIM ${fmt(ECONOMY.daily[st.day])}</span>` : `<span class="ol">Next in ${clock(st.left)}</span>`
     }
-    tap(claim, () => {
+    let claiming = false
+    tap(claim, async () => {
       const st = dailyState()
-      if (!st.ready) return
-      const amt = ECONOMY.daily[st.day]
-      save.dailyStreak = st.day + 1
-      save.dailyAt = now()
+      if (!st.ready || claiming) return
+      let day = st.day
+      if (serverRewards()) {
+        claiming = true
+        const r = await requestDaily()
+        claiming = false
+        if (typeof r.dailyAt === 'number') applyServer({ dailyAt: r.dailyAt, dailyStreak: r.dailyStreak })
+        if (!r.ok) {
+          sfx.error()
+          hud.toast(r.reason === 'locked' ? 'Not ready yet' : 'Could not claim, try again', 'bad')
+          return draw()
+        }
+        day = r.day
+      } else {
+        save.dailyStreak = day + 1
+        save.dailyAt = now()
+      }
+      const amt = ECONOMY.daily[day]
       const [x, y] = hud.centreOf(claim)
       hud.flyCoins(x, y, 10)
       setTimeout(() => addItem('cash', amt), 700)
@@ -235,7 +256,7 @@ export function createPanels(hud, fx) {
 
   // --- Spin wheel -----------------------------------------------------------------------------
   function wheelState() {
-    const since = (Date.now() - save.wheelAt) / 1000
+    const since = (rewardNow() - save.wheelAt) / 1000
     return { free: !save.wheelAt || since >= ECONOMY.wheelCooldown, left: Math.max(0, ECONOMY.wheelCooldown - since) }
   }
   function openWheel(wheel, onClose) {
@@ -256,7 +277,7 @@ export function createPanels(hud, fx) {
     buy.querySelector('img').style.width = '1.4em'
     tap(buy, () => {
       if (spinning || !pay(spinPrice, buy)) return
-      addItem('spins', 1)
+      grant({ spins: 1 })
       sfx.buy()
       draw()
     })
@@ -273,24 +294,38 @@ export function createPanels(hud, fx) {
       spinBtn.disabled = !can
       buy.disabled = spinning
     }
-    async function doSpin(free) {
-      if (spinning || wheel.spinning()) return
+    // The browser's own spin (guests, offline): uses the spin up and picks a weighted segment
+    // (weight defaults to 1).
+    function localSpin(free) {
       if (free) save.wheelAt = Date.now()
       else if (save.items.spins > 0) save.items.spins -= 1
-      else return
+      else return null
       changed('wheel')
+      const total = ECONOMY.wheel.reduce((a, s) => a + (s.weight ?? 1), 0)
+      let r = Math.random() * total
+      return { index: ECONOMY.wheel.findIndex((s) => (r -= s.weight ?? 1) < 0) }
+    }
+    async function doSpin(free) {
+      if (spinning || wheel.spinning()) return
+      const online = serverRewards()
       spinning = true
       res.innerHTML = ''
       draw()
+      // A stored account's spin is used up and rolled by the server.
+      const roll = online ? await requestSpin() : localSpin(free)
+      if (!roll || (online && !roll.ok)) {
+        spinning = false
+        if (typeof roll?.spins === 'number') applyServer({ spins: roll.spins, wheelAt: roll.wheelAt })
+        sfx.error()
+        hud.toast(roll?.reason === 'none' ? 'No spins left' : 'Could not spin, try again', 'bad')
+        return draw()
+      }
       sfx.whoosh()
-      // Weighted segment pick (weight defaults to 1).
-      const segs = ECONOMY.wheel
-      const total = segs.reduce((a, s) => a + (s.weight ?? 1), 0)
-      let r = Math.random() * total
-      const idx = segs.findIndex((s) => (r -= s.weight ?? 1) < 0)
-      await wheel.spinTo(idx, (speed) => sfx.wheelTick(speed))
-      const s = segs[idx]
-      addItem(s.kind, s.amount)
+      await wheel.spinTo(roll.index, (speed) => sfx.wheelTick(speed))
+      const s = ECONOMY.wheel[roll.index]
+      // The server has already counted a won spin.
+      if (online) applyServer({ spins: roll.spins, wheelAt: roll.wheelAt })
+      if (!online || s.kind !== 'spins') addItem(s.kind, s.amount)
       sfx.win()
       fx.burst(wheel)
       const label = s.kind === 'cash' ? `${fmt(s.amount)} Cash` : s.kind === 'hearts' ? 'a Heart' : s.kind === 'revives' ? 'a Revive' : 'an extra Spin'

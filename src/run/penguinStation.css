@@ -1,0 +1,77 @@
+/* Penguins upgrade panel (run/penguinStation.js). Uses the shared window, .card, .chk,
+   .cbtn, .pips and .ol styles from ui/hud.css; sized in em like the rest of the HUD. */
+.btn-coffee { --top: #e0a26a; --bot: #a8642e; --rim: #4a2e1c; }
+
+.win.pwin {
+  width: min(44em, calc(100vw - 1em));
+}
+.pwin .win-body {
+  padding-top: 1.3em;
+}
+.psub {
+  display: block;
+  width: fit-content;
+  margin: 0 auto 0.8em;
+  padding: 0.25em 1.2em;
+  border-radius: 0.6em;
+  border: 0.14em solid var(--rim);
+  font-size: 0.95em;
+}
+.pgrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.6em;
+}
+.pcard {
+  justify-content: space-between;
+  min-width: 0;
+}
+.pcard .art {
+  width: 5em;
+  height: 5em;
+}
+.pcard .pinfo {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.3em;
+  min-height: 3.2em;
+  justify-content: center;
+}
+.pcard .pips {
+  width: 100%;
+}
+.pcard .pips i {
+  height: 0.75em;
+  border-radius: 50%;
+  background: rgba(20, 24, 45, 0.75);
+  border: 0.1em solid rgba(0, 0, 0, 0.35);
+}
+.pcard .pips i.on {
+  background: #ffd21f;
+}
+.pcard .chg {
+  font-size: 1em;
+}
+.pcard .chg.gold {
+  color: #ffe766;
+}
+.pcard .ds {
+  min-height: 0;
+  font-size: 0.75em;
+}
+.pcard .price {
+  font-size: 1.15em;
+}
+
+/* Two cards a row on phones / narrow windows. */
+@media (max-width: 620px), (orientation: portrait) {
+  .pgrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pcard .art {
+    width: 3.8em;
+    height: 3.8em;
+  }
+}

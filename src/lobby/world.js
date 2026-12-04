@@ -35,7 +35,8 @@ import { RAPIER, addFixed } from '../physics.js'
 import { fontReady, put, solidBox, solidPole } from '../propkit.js'
 import { bake, shadowProxy } from '../bake.js'
 import { mulberry32, paintChecker, paintGrass, toTexture } from '../textures.js'
-import { save, upgradeLevel, upgradePrice } from '../save.js'
+import { onChange, save, upgradeLevel, upgradePrice } from '../save.js'
+import { net, onLeaderboard } from '../net/net.js'
 import {
   paintAsphalt,
   paintBanner,
@@ -575,7 +576,16 @@ function buildStatue(root, scene, dyn) {
 
 // --- Leaderboards -----------------------------------------------------------------------
 const BOARD_NAMES = ['ConeZone', 'SprinkleKing', 'ScoopDog', 'FrostyFeet', 'MintyMango', 'WaffleWiz', 'ChocoChamp', 'GelatoGo', 'SundaeSam', 'BerryBlast']
-function boardRows(kind) {
+// The server's board (most wins / fastest runs) with this player's own place when it is below the
+// list; without a server, sample names plus this browser's own score.
+function boardRows(kind, data) {
+  if (data?.boards) {
+    const stat = kind === 'rounds' ? 'wins' : 'bestRun'
+    const rows = (data.boards[stat] || []).map((r) => ({ ...r, you: r.name === net.username }))
+    const mine = data.mine?.[stat]
+    if (mine && mine.rank > rows.length) rows.splice(9, 1, { name: 'You', value: mine.value, rank: mine.rank, you: true })
+    return rows
+  }
   const rand = mulberry32(kind === 'rounds' ? 11 : 22)
   const rows = BOARD_NAMES.map((name, i) => ({ name, value: kind === 'rounds' ? Math.round(220 - i * 18 - rand() * 10) : 240 + i * 22 + Math.round(rand() * 15) }))
   if (kind === 'rounds' && save.wins > 0) rows.push({ name: 'You', value: save.wins, you: true })
@@ -594,8 +604,27 @@ function buildBoards(root) {
     for (const sx of [-2.2, 2.2]) box(g, 0.35, 3.4, 0.35, navy, sx, 1.7, 0.2)
     box(g, 5.6, 0.3, 1.2, mat('#ffcd1c'), 0, 0.15, 0.2)
     const isRounds = b.kind === 'rounds'
-    const p = paintLeaderboard(isRounds ? 'ROUNDS WON' : 'FASTEST RUNS', boardRows(b.kind), { color: isRounds ? '#ff9f2e' : '#ff5f5f', fmt: isRounds ? (v) => v : fmtTime })
-    const panel = new Mesh(new PlaneGeometry(5.4, 6.75), new MeshBasicMaterial({ map: liveTex(p), transparent: true }))
+    const rows = boardRows(b.kind, null)
+    const p = paintLeaderboard(isRounds ? 'ROUNDS WON' : 'FASTEST RUNS', rows, { color: isRounds ? '#ff9f2e' : '#ff5f5f', fmt: isRounds ? (v) => v : fmtTime })
+    const map = liveTex(p)
+    // Repaint when the server's lists arrive, or this browser's own score changes.
+    let data = null
+    let shown = JSON.stringify(rows)
+    const repaint = () => {
+      const next = boardRows(b.kind, data)
+      const key = JSON.stringify(next)
+      if (key === shown) return
+      shown = key
+      rows.splice(0, rows.length, ...next)
+      p.draw()
+      map.needsUpdate = true
+    }
+    onLeaderboard((d) => {
+      data = d
+      repaint()
+    })
+    onChange(repaint)
+    const panel = new Mesh(new PlaneGeometry(5.4, 6.75), new MeshBasicMaterial({ map, transparent: true }))
     panel.position.set(0, 5.4, 0.05)
     panel.rotation.x = -0.1
     g.add(panel)
