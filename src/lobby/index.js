@@ -4,6 +4,7 @@
 // jump/land sounds, lamp glow at night, the PLAY! shortcut and the run hand-off.
 import { LOBBY, PARTY, SPAWN, SPAWN_FACING } from '../config.js'
 import { sfx } from '../audio.js'
+import { onParty } from '../net/net.js'
 import { onChange } from '../save.js'
 import { player } from '../player.js'
 import { closeWindow, createHud, h, icon, windowOpen } from '../ui/hud.js'
@@ -47,6 +48,11 @@ export function createLobby(scene, { preset, teleport, lighting, onRun }) {
   const party = createParty(hud, {
     onLeave: (pad) => pushOff(pad),
     onStart: (run) => startRun(run),
+  })
+  // Everyone sees who is gathering on which pad.
+  onParty((type, msg) => {
+    if (type === 'pad') pads.setGroup(msg.pad, msg.group)
+    else if (type === 'lost') pads.party.forEach((_, i) => pads.setGroup(i, null))
   })
   // Step the player off a pad, toward the plaza centre.
   function pushOff(pad) {
@@ -134,7 +140,7 @@ export function createLobby(scene, { preset, teleport, lighting, onRun }) {
       const onFloor = player.position.y < 1.2
 
       // Party pads.
-      for (const pad of pads.party) pads.setBusy(pad, party.pad === pad)
+      for (const pad of pads.party) pads.setBusy(pad, party.pad === pad || !!pad.group)
       if (party.state === 'idle') {
         for (const pad of pads.party) {
           if (onFloor && pads.inside(pad, px, pz, -0.4) && time >= (cooldown.get(pad) ?? 0)) {

@@ -5,8 +5,8 @@
 //              part-filled -> waits PARTY.fillWait s for players, then starts anyway
 //   start    - onStart({ chapter, mode, friendsOnly })
 // Leave (or walking off the pad) cancels. Connected to the server, the players on one pad are one
-// group (backend pads.ts): the first picks, the others join, the server counts down and `partyStart`
-// makes them a team. Offline the pad runs alone on the same timers.
+// group (backend pads.ts): the first picks, the others on the pad (already there or stepping on
+// later) join, the server counts down and `partyStart` makes them a team. Offline the pad runs alone on the same timers.
 import { LOBBY, NET, PARTY } from '../config.js'
 import { friendIds } from '../bloxity.js'
 import { mySessionId, onParty, online, padJoin, padLeave, padPeek } from '../net/net.js'

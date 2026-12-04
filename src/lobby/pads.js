@@ -26,7 +26,7 @@ import {
   ShaderMaterial,
   TorusGeometry,
 } from 'three'
-import { LOBBY } from '../config.js'
+import { LOBBY, PARTY } from '../config.js'
 import { neon } from '../propkit.js'
 import { paintSoftDot } from '../textures.js'
 import { makeArrow, pillSprite } from './world.js'
@@ -148,6 +148,8 @@ export function createPads(scene, spots, preset) {
     post.castShadow = true
     scene.add(post)
     s.sign = pillSprite('PLAY', 1.25, { w: 360 })
+    s.freeLook = { map: s.sign.material.map, width: s.sign.scale.x }
+    s.group = null // who is gathering here, as the server tells it (setGroup)
     s.sign.position.set(sx, 4.9, sz)
     scene.add(s.sign)
     s.arrow = makeArrow(YELLOW)
@@ -244,26 +246,52 @@ export function createPads(scene, spots, preset) {
     tint(s, busy ? new Color(YELLOW) : s.color)
   }
 
+  // A gathering pad's sign reads e.g. "DUO 1/2" in orange; each wording is painted once.
+  const signLooks = new Map()
+  function gatherLook(text) {
+    let look = signLooks.get(text)
+    if (!look) {
+      const sprite = pillSprite(text, 1.25, { w: 520, top: '#ffd15a', bottom: '#ff8a1e', rim: '#8a4310', stroke: '#5a2a08' })
+      signLooks.set(text, (look = { map: sprite.material.map, width: sprite.scale.x }))
+      sprite.material.dispose()
+    }
+    return look
+  }
+  // group: { mode, size, members } for party pad `index`, or null when nobody is on it.
+  function setGroup(index, group) {
+    const s = party[index]
+    if (!s) return
+    s.group = group
+    const mode = group && PARTY.modes.find((m) => m.id === group.mode)
+    const look = mode ? gatherLook(`${mode.name} ${group.members.length}/${group.size}`) : s.freeLook
+    s.sign.material.map = look.map
+    s.sign.scale.x = look.width
+  }
+
   return {
     party,
+    setGroup,
     upgrades,
     classes,
     wheel,
     all,
     setBusy,
     burst,
-    // Party pad nearest to (x, z) that the player isn't on.
+    // Party pad nearest to (x, z) that nobody is on; when all are taken, the nearest with room.
     nearestFree(x, z) {
-      let best = null
-      let bd = Infinity
-      for (const s of party) {
-        const d = Math.hypot(s.x - x, s.z - z)
-        if (!s.busy && d < bd) {
-          bd = d
-          best = s
+      const nearest = (fits) => {
+        let best = null
+        let bd = Infinity
+        for (const s of party) {
+          const d = Math.hypot(s.x - x, s.z - z)
+          if (d < bd && fits(s)) {
+            bd = d
+            best = s
+          }
         }
+        return best
       }
-      return best
+      return nearest((s) => !s.busy) ?? nearest((s) => s.group && s.group.members.length < s.group.size)
     },
     // Which spots contain (x, z) (feet within the pad radius).
     inside: (s, x, z, margin = 0) => Math.hypot(s.x - x, s.z - z) < s.r + margin,

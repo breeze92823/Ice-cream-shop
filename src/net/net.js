@@ -9,7 +9,7 @@
 // carries the LIMITED stock, and relays the roster that remotePlayers.js draws.
 // Never throws and never blocks play: without a server progress lasts the page only.
 import { Client } from '@colyseus/sdk'
-import { DEV_MODE, NET, SERVER_URL } from '../config.js'
+import { DEV_MODE, LOBBY, NET, SERVER_URL } from '../config.js'
 import { applyServer, hydrate, markSynced, onChange, save, snapshot, useOwner } from '../save.js'
 import {
   authState, canResolveServer, getEquippedAvatar, getOutfitKey, getPfp, getProportions, getToken, launchRoomId, locateRoom, partyJoined, reportPlayer, setRoomPlayers, resolveServerEndpoint, subscribeAuth, updateRoom,
@@ -292,6 +292,8 @@ function attach(room) {
     warn('Connection lost: reconnecting')
     setTimeout(connect, NET.retry * 1000)
   })
+  // Who was already gathering on the party pads; later changes are broadcast.
+  LOBBY.pads.forEach((_, i) => padPeek(i))
 }
 
 const REPLACED = 4001 // backend REPLACED_CODE
