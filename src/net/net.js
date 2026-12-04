@@ -12,7 +12,7 @@ import { Client } from '@colyseus/sdk'
 import { DEV_MODE, NET, SERVER_URL } from '../config.js'
 import { applyServer, hydrate, markSynced, onChange, save, snapshot, useOwner } from '../save.js'
 import {
-  authState, canResolveServer, getEquippedAvatar, getOutfitKey, getPfp, getProportions, getToken, launchRoomId, locateRoom, partyJoined, reportPlayer, resolveServerEndpoint, subscribeAuth, updateRoom,
+  authState, canResolveServer, getEquippedAvatar, getOutfitKey, getPfp, getProportions, getToken, launchRoomId, locateRoom, partyJoined, reportPlayer, setRoomPlayers, resolveServerEndpoint, subscribeAuth, updateRoom,
 } from '../bloxity.js'
 
 export const net = { room: null, connected: false, loaded: false, persisted: false, replaced: false, leaderboard: null, username: '' }
@@ -144,7 +144,17 @@ export function sendEmote(id) {
 
 // "X joined you" toasts: first the players already here, then each newcomer.
 let seen = null
+// The Esc menu's list is this room's whole roster (this player first), kept current.
+function reportMenuList() {
+  const players = roster()
+  const names = []
+  players?.forEach((p, id) => {
+    if (p.username) names[id === mySessionId() ? 'unshift' : 'push'](p.username)
+  })
+  setRoomPlayers(names)
+}
 function reportRoster() {
+  reportMenuList()
   const players = roster()
   if (!players) return
   const first = !seen
@@ -237,6 +247,8 @@ function attach(room) {
   seen = null
   sentEmote = ''
   for (const type of ['pad', 'party', 'partyDenied', 'partyStart']) room.onMessage(type, (m) => emitParty(type, m))
+  // Joins and leaves reach the Esc menu at once; the 1 s tick covers names that arrive later.
+  room.onStateChange?.once(() => reportMenuList())
   for (const type of ['coopState', 'coopOp', 'coopRes']) room.onMessage(type, (m) => coopListeners.forEach((fn) => fn(type, m)))
   room.onMessage('progress', (msg) => onLoad(msg, true))
   room.onMessage('noProgress', (msg) => onLoad(msg, false))
@@ -270,6 +282,7 @@ function attach(room) {
     net.loaded = false
     updateRoom('')
     emitParty('lost')
+    setRoomPlayers([])
     // Replaced by a newer session on the same save (another tab): stay out, or the two would
     // keep throwing each other off.
     if (code === REPLACED) {

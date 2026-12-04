@@ -516,6 +516,14 @@ export async function partyJoined(roomId) {
     // Ignore.
   }
 }
+// Everyone in this room, by name: the list in Boxity's Esc menu. The SDK only posts changes.
+export function setRoomPlayers(names) {
+  try {
+    sdk()?.game.setRoomPlayers?.(names)
+  } catch {
+    // Ignore.
+  }
+}
 // "X joined you" toasts, shown by Boxity only for friends.
 export function reportPlayer(name, alreadyThere) {
   try {
